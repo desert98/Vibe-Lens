@@ -1,0 +1,1013 @@
+"""
+Vibe-Lens UI 交互层 (The Interface) v3.0
+==========================================
+面向自闭症用户的社交辅助界面，极简、高对比度设计。
+
+核心定位：
+- 识别社交对象（他人）的情绪，为用户提供社交行动指导
+- 巨型 Emoji 代表"社交对象的当前情绪面具"
+- 背景色表示"社交氛围的安全等级"(绿/黄/红)
+
+重构说明：
+- 使用主线程轮询模式，彻底解决 ScriptRunContext 线程冲突
+- 使用 st.empty() 占位符实现无刷新更新
+- 优化 CSS Flexbox 布局确保 Emoji 绝对居中
+- 集成 Translator 社交信号分类系统
+
+作者: Vibe-Lens Team
+版本: 3.0.0
+"""
+
+import streamlit as st
+import time
+import cv2
+import numpy as np
+from typing import Optional, Dict
+
+# 导入后端模块（仅作为数据生产者）
+from translator import VibeTranslator, BaselineCalibrator
+from advisor import VibeAdvisor
+from voice_engine import AutoVoiceBroadcaster
+from scenario_hub import ScenarioHub
+from anchor_engine import PhysicalAnchor, AnchorEvent
+
+# ============================================================================
+# 页面配置（必须在最前面，只能调用一次）
+# ============================================================================
+st.set_page_config(
+    page_title="Vibe-Lens",
+    page_icon="🌈",
+    layout="wide",
+    initial_sidebar_state="expanded"
+)
+
+# ============================================================================
+# 社交安全等级配色
+# ============================================================================
+SAFETY_ZONE_COLORS: Dict[str, Dict] = {
+    # 绿色系 - 社交安全区（对方情绪积极）
+    "safe": {
+        "bg": "#2E7D32",
+        "text": "#FFFFFF",
+        "zone_label": "社交安全区"
+    },
+    # 黄色系 - 社交警示区（对方可能疲劳/分心）
+    "warning": {
+        "bg": "#F9A825",
+        "text": "#333333",
+        "zone_label": "社交警示区"
+    },
+    # 红色系 - 社交危险区（对方显示负面情绪）
+    "danger": {
+        "bg": "#C62828",
+        "text": "#FFFFFF",
+        "zone_label": "社交危险区"
+    },
+    # 中性 - 默认状态
+    "neutral": {
+        "bg": "#37474F",
+        "text": "#FFFFFF",
+        "zone_label": "正常交流区"
+    }
+}
+
+# ============================================================================
+# 情绪配置映射（社交对象视角）
+# ============================================================================
+EMOTION_CONFIG: Dict[str, Dict] = {
+    "happy": {
+        "emoji": "😊",
+        "zone": "safe",
+        "label": "对方开心",
+        "tip": "对方心情不错，可以继续交流"
+    },
+    "angry": {
+        "emoji": "😡",
+        "zone": "danger",
+        "label": "对方生气",
+        "tip": "对方可能不开心，建议暂停或道歉"
+    },
+    "fear": {
+        "emoji": "😨",
+        "zone": "danger",
+        "label": "对方紧张",
+        "tip": "对方有些紧张，轻声说话保持距离"
+    },
+    "sad": {
+        "emoji": "😢",
+        "zone": "warning",
+        "label": "对方难过",
+        "tip": "对方情绪低落，安静陪伴即可"
+    },
+    "surprise": {
+        "emoji": "😲",
+        "zone": "safe",
+        "label": "对方惊讶",
+        "tip": "对方很惊讶，等待对方回应"
+    },
+    "disgust": {
+        "emoji": "🤢",
+        "zone": "danger",
+        "label": "对方不适",
+        "tip": "对方不太舒服，暂停当前交流"
+    },
+    "neutral": {
+        "emoji": "😐",
+        "zone": "neutral",
+        "label": "对方平静",
+        "tip": "对方表情平静，自然交流即可"
+    }
+}
+
+# ============================================================================
+# 全局 CSS 样式（静态部分，只注入一次）
+# ============================================================================
+STATIC_CSS = """
+<style>
+    /* ===== 隐藏 Streamlit 默认装饰 ===== */
+    #MainMenu {visibility: hidden !important;}
+    footer {visibility: hidden !important;}
+    .stDeployButton {display: none !important;}
+    
+    /* ===== 侧边栏切换按钮样式 ===== */
+    [data-testid="collapsedControl"] {
+        display: flex !important;
+        visibility: visible !important;
+        position: fixed !important;
+        top: 12px !important;
+        left: 12px !important;
+        z-index: 999999 !important;
+        background: rgba(255, 255, 255, 0.95) !important;
+        border-radius: 8px !important;
+        padding: 8px !important;
+        box-shadow: 0 2px 10px rgba(0,0,0,0.2) !important;
+        cursor: pointer !important;
+    }
+    
+    [data-testid="collapsedControl"]:hover {
+        background: #ffffff !important;
+        box-shadow: 0 4px 15px rgba(0,0,0,0.3) !important;
+    }
+    
+    [data-testid="collapsedControl"] svg {
+        width: 24px !important;
+        height: 24px !important;
+        color: #333 !important;
+    }
+    
+    /* ===== 强制主区域居中 (Streamlit 2026+) ===== */
+    [data-testid="stMain"] {
+        display: flex !important;
+        align-items: center !important;
+        justify-content: center !important;
+    }
+    
+    [data-testid="stMainBlockContainer"] {
+        display: flex !important;
+        flex-direction: column !important;
+        align-items: center !important;
+        justify-content: center !important;
+        width: 100% !important;
+        max-width: 100% !important;
+        padding: 0 !important;
+    }
+    
+    /* ===== 主容器全屏布局 ===== */
+    .main .block-container {
+        padding: 0 !important;
+        max-width: 100% !important;
+    }
+    
+    /* ===== 情绪展示主容器 - 绝对居中 ===== */
+    .main-container {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        min-height: 100vh;
+        width: 100%;
+        text-align: center;
+        padding: 20px;
+        box-sizing: border-box;
+        position: relative;
+    }
+    
+    /* ===== 巨型 Emoji ===== */
+    .giant-emoji {
+        font-size: 250px;
+        line-height: 1;
+        animation: pulse 2s ease-in-out infinite;
+        filter: drop-shadow(0 15px 40px rgba(0,0,0,0.3));
+        margin: 0;
+        padding: 0;
+    }
+    
+    /* ===== 呼吸缩放动画 ===== */
+    @keyframes pulse {
+        0%, 100% { transform: scale(1); }
+        50% { transform: scale(1.1); }
+    }
+    
+    /* ===== 情绪标签 ===== */
+    .emotion-label {
+        font-size: clamp(1.8rem, 4vw, 3.5rem);
+        font-weight: bold;
+        margin-top: 1rem;
+        text-shadow: 2px 2px 8px rgba(0,0,0,0.3);
+        letter-spacing: 0.1em;
+    }
+    
+    /* ===== 社交安全等级指示器 ===== */
+    .zone-indicator {
+        font-size: clamp(1rem, 2vw, 1.5rem);
+        font-weight: 600;
+        padding: 8px 24px;
+        border-radius: 20px;
+        background: rgba(255,255,255,0.2);
+        backdrop-filter: blur(10px);
+        margin-bottom: 1rem;
+        letter-spacing: 0.15em;
+        text-transform: uppercase;
+        border: 2px solid rgba(255,255,255,0.3);
+    }
+    
+    /* ===== 持续时间进度条 ===== */
+    .duration-bar-container {
+        width: 50%;
+        max-width: 400px;
+        min-width: 200px;
+        margin: 2rem auto 0.5rem;
+        background: rgba(255,255,255,0.25);
+        border-radius: 25px;
+        padding: 6px;
+        box-shadow: inset 0 2px 8px rgba(0,0,0,0.2);
+    }
+    
+    .duration-bar-fill {
+        height: 24px;
+        background: linear-gradient(90deg, #4CAF50, #8BC34A);
+        border-radius: 20px;
+        transition: width 0.3s ease;
+        box-shadow: 0 2px 10px rgba(76,175,80,0.5);
+    }
+    
+    .duration-text {
+        font-size: 1.2rem;
+        text-align: center;
+        margin-top: 0.5rem;
+        opacity: 0.9;
+    }
+    
+    /* ===== 社交建议气泡 ===== */
+    .speech-bubble {
+        position: relative;
+        background: linear-gradient(135deg, #FFFFFF 0%, #F5F5F5 100%);
+        border-radius: 24px;
+        padding: 25px 35px;
+        margin: 2rem auto;
+        max-width: 480px;
+        box-shadow: 0 10px 40px rgba(0,0,0,0.2);
+        font-size: 1.3rem;
+        color: #333;
+        line-height: 1.7;
+        animation: bubble-pop 0.4s ease-out;
+    }
+    
+    .speech-bubble::before {
+        content: "💬";
+        position: absolute;
+        top: -20px;
+        left: 25px;
+        font-size: 1.8rem;
+    }
+    
+    @keyframes bubble-pop {
+        0% { opacity: 0; transform: translateY(20px) scale(0.9); }
+        100% { opacity: 1; transform: translateY(0) scale(1); }
+    }
+    
+    /* ===== 侧边栏样式 ===== */
+    [data-testid="stSidebar"] {
+        background: linear-gradient(180deg, #1a1a2e 0%, #16213e 100%);
+    }
+    
+    [data-testid="stSidebar"] .stMarkdown {
+        color: #e0e0e0;
+    }
+    
+    /* ===== 状态指示器 ===== */
+    .status-indicator {
+        display: inline-block;
+        width: 12px;
+        height: 12px;
+        border-radius: 50%;
+        margin-right: 10px;
+        vertical-align: middle;
+    }
+    
+    .status-active {
+        background-color: #4CAF50;
+        box-shadow: 0 0 10px #4CAF50;
+        animation: pulse-green 2s infinite;
+    }
+    
+    .status-alert {
+        background-color: #FF5722;
+        box-shadow: 0 0 15px #FF5722;
+        animation: pulse-red 0.8s infinite;
+    }
+    
+    @keyframes pulse-green {
+        0%, 100% { opacity: 1; box-shadow: 0 0 10px #4CAF50; }
+        50% { opacity: 0.6; box-shadow: 0 0 5px #4CAF50; }
+    }
+    
+    @keyframes pulse-red {
+        0%, 100% { opacity: 1; box-shadow: 0 0 20px #FF5722; }
+        50% { opacity: 0.8; box-shadow: 0 0 10px #FF5722; }
+    }
+    
+    /* ===== 信息卡片 ===== */
+    .info-card {
+        padding: 15px;
+        background: rgba(255,255,255,0.08);
+        border-radius: 12px;
+        margin: 10px 0;
+        border: 1px solid rgba(255,255,255,0.1);
+    }
+    
+    /* ===== 视觉锚点动画 (PhysicalAnchor) ===== */
+    .anchor-overlay {
+        position: fixed;
+        top: 0;
+        left: 0;
+        width: 100vw;
+        height: 100vh;
+        background: rgba(0, 0, 0, 0.5);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        z-index: 9999;
+        pointer-events: none;
+    }
+    
+    .anchor-shape {
+        width: 200px;
+        height: 200px;
+        background: radial-gradient(circle, #FFD700 0%, #FFA500 50%, #FF6B00 100%);
+        border-radius: 50%;
+        box-shadow: 
+            0 0 60px #FFD700, 
+            0 0 120px #FFA500, 
+            0 0 180px #FF6B00,
+            inset 0 0 60px rgba(255,255,255,0.5);
+        animation: anchor-flash 180ms ease-in-out infinite, anchor-pulse 600ms ease-in-out infinite;
+    }
+    
+    @keyframes anchor-flash {
+        0%, 100% { opacity: 1; }
+        50% { opacity: 0.4; }
+    }
+    
+    @keyframes anchor-pulse {
+        0%, 100% { transform: scale(1); }
+        50% { transform: scale(1.2); }
+    }
+</style>
+"""
+
+
+def get_dynamic_css(social_signal: str) -> str:
+    """
+    根据社交信号生成动态 CSS（背景色和文字颜色）
+    
+    基于 Translator 返回的社交信号设置安全等级背景色：
+    - 'positive' -> 绿色安全区
+    - 'warning' -> 黄色警示区  
+    - 'danger' -> 红色危险区
+    - 'neutral' -> 灰蓝色中性区
+    
+    Args:
+        social_signal: 社交信号 ('danger'|'warning'|'positive'|'neutral')
+    
+    Returns:
+        str: CSS 样式字符串
+    """
+    # 信号到安全等级的映射
+    signal_to_zone = {
+        'positive': 'safe',
+        'warning': 'warning',
+        'danger': 'danger',
+        'neutral': 'neutral'
+    }
+    
+    zone = signal_to_zone.get(social_signal, 'neutral')
+    zone_config = SAFETY_ZONE_COLORS.get(zone, SAFETY_ZONE_COLORS['neutral'])
+    
+    bg_color = zone_config['bg']
+    text_color = zone_config['text']
+    
+    return f"""
+    <style>
+        .stApp {{
+            background-color: {bg_color} !important;
+            transition: background-color 0.5s ease;
+        }}
+        .emotion-label, .duration-text, .zone-indicator {{
+            color: {text_color};
+        }}
+    </style>
+    """
+
+
+# ============================================================================
+# 单例 Translator 管理
+# ============================================================================
+def get_translator() -> VibeTranslator:
+    """
+    获取单例 VibeTranslator 实例
+    
+    使用 st.session_state 确保在整个会话中只创建一次。
+    Translator 仅作为数据生产者，不在其线程中调用任何 st.* 函数。
+    
+    Returns:
+        VibeTranslator: 已启动的翻译器实例
+    """
+    if 'translator' not in st.session_state:
+        translator = VibeTranslator()
+        if translator.start():
+            st.session_state.translator = translator
+            st.session_state.translator_started = True
+        else:
+            st.session_state.translator = translator
+            st.session_state.translator_started = False
+    return st.session_state.translator
+
+
+def is_translator_running() -> bool:
+    """检查 Translator 是否正常运行"""
+    return st.session_state.get('translator_started', False)
+
+
+def get_scenario_hub(translator: VibeTranslator) -> ScenarioHub:
+    """
+    获取单例 ScenarioHub 实例
+    
+    使用 st.session_state 确保在整个会话中只创建一次。
+    ScenarioHub 负责场景识别，为 Advisor 提供上下文信息。
+    
+    Args:
+        translator: VibeTranslator 实例（用于获取 Observer）
+    
+    Returns:
+        ScenarioHub: 已启动的场景识别器实例
+    """
+    if 'scenario_hub' not in st.session_state:
+        # 获取命令行参数中的模拟场景（如果有）
+        import sys
+        simulated_scene = None
+        for arg in sys.argv:
+            if arg.startswith('--simulate-scene='):
+                simulated_scene = arg.split('=')[1]
+            elif arg.startswith('--scene-override='):
+                simulated_scene = arg.split('=')[1]
+        
+        hub = ScenarioHub(
+            detection_interval=5.0,
+            force_fallback=True,  # 默认使用降级方案，避免加载重模型
+            simulated_scene=simulated_scene
+        )
+        
+        # 关联 Observer
+        try:
+            hub.set_observer(translator._observer)
+        except Exception:
+            pass
+        
+        hub.start()
+        st.session_state.scenario_hub = hub
+    return st.session_state.scenario_hub
+
+
+def get_advisor(translator: VibeTranslator, scenario_hub: ScenarioHub = None) -> VibeAdvisor:
+    """
+    获取单例 VibeAdvisor 实例
+    
+    使用 st.session_state 确保在整个会话中只创建一次。
+    Advisor 仅作为 AI 建议生产者，异步处理不阻塞 UI。
+    
+    Args:
+        translator: VibeTranslator 实例
+        scenario_hub: ScenarioHub 实例（可选），用于场景感知
+    
+    Returns:
+        VibeAdvisor: 已启动的 Advisor 实例
+    """
+    if 'advisor' not in st.session_state:
+        advisor = VibeAdvisor(translator, scenario_hub=scenario_hub)
+        advisor.start()
+        st.session_state.advisor = advisor
+    return st.session_state.advisor
+
+
+def get_voice_broadcaster(advisor: VibeAdvisor) -> AutoVoiceBroadcaster:
+    """
+    获取单例 AutoVoiceBroadcaster 实例
+    
+    自动监听 Advisor 的建议更新并触发语音播报。
+    
+    Args:
+        advisor: VibeAdvisor 实例
+    
+    Returns:
+        AutoVoiceBroadcaster: 已启动的播报器实例
+    """
+    if 'voice_broadcaster' not in st.session_state:
+        broadcaster = AutoVoiceBroadcaster(advisor)
+        broadcaster.start()
+        st.session_state.voice_broadcaster = broadcaster
+    return st.session_state.voice_broadcaster
+
+
+def get_anchor_engine(observer) -> PhysicalAnchor:
+    """
+    获取单例 PhysicalAnchor 实例
+    
+    使用 st.session_state 确保在整个会话中只创建一次。
+    PhysicalAnchor 负责在社交对象进入视野时触发视觉锚点，
+    强制捕获用户注意力。
+    
+    Args:
+        observer: EmotionObserver 实例
+    
+    Returns:
+        PhysicalAnchor: 已启动的锚定引擎实例
+    """
+    if 'anchor_engine' not in st.session_state:
+        anchor = PhysicalAnchor(
+            observer=observer,
+            visual_preset="standard",
+            auditory_preset="standard"
+        )
+        anchor.start()
+        st.session_state.anchor_engine = anchor
+        st.session_state.anchor_visible = False
+    return st.session_state.anchor_engine
+
+
+def get_calibrator() -> BaselineCalibrator:
+    """
+    获取单例 BaselineCalibrator 实例
+    
+    用于建立个体化情绪基准线，输出差分向量。
+    
+    Returns:
+        BaselineCalibrator: 校准器实例
+    """
+    if 'calibrator' not in st.session_state:
+        st.session_state.calibrator = BaselineCalibrator(
+            calibration_frames=30,
+            auto_recalibrate=False
+        )
+    return st.session_state.calibrator
+
+
+# ============================================================================
+# 社交建议内容生成
+# ============================================================================
+def get_social_suggestion(emotion: str) -> str:
+    """
+    获取社交建议文本
+    
+    这是供外部 Agent 模块修改的主要接口。
+    Agent 可以通过修改此函数的返回逻辑来动态生成更个性化的建议。
+    
+    Args:
+        emotion: 当前情绪状态
+    
+    Returns:
+        str: 社交建议文本
+    """
+    config = EMOTION_CONFIG.get(emotion, EMOTION_CONFIG["neutral"])
+    return config["tip"]
+
+
+# ============================================================================
+# 摄像头帧获取（纯数据操作，无 st.* 调用）
+# ============================================================================
+def get_camera_frame(translator: VibeTranslator) -> Optional[np.ndarray]:
+    """
+    从 Translator 内部的 Observer 获取当前摄像头帧
+    
+    Args:
+        translator: VibeTranslator 实例
+    
+    Returns:
+        Optional[np.ndarray]: 摄像头帧（RGB格式，已缩放）或 None
+    """
+    try:
+        observer = translator._observer
+        if observer._current_frame is not None:
+            with observer._frame_lock:
+                frame = observer._current_frame.copy()
+            # BGR 转 RGB
+            frame_rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+            # 缩小预览尺寸
+            h, w = frame_rgb.shape[:2]
+            new_w = 280
+            new_h = int(h * new_w / w)
+            return cv2.resize(frame_rgb, (new_w, new_h))
+    except Exception:
+        pass
+    return None
+
+
+# ============================================================================
+# TTS 语音播报（在主线程中执行）
+# ============================================================================
+def speak_text(text: str) -> bool:
+    """
+    使用 pyttsx3 进行语音播报
+    
+    Args:
+        text: 要播报的文本
+    
+    Returns:
+        bool: 播报成功返回 True
+    """
+    try:
+        import pyttsx3
+        engine = pyttsx3.init()
+        engine.setProperty('rate', 150)
+        engine.setProperty('volume', 0.9)
+        engine.say(text)
+        engine.runAndWait()
+        engine.stop()
+        return True
+    except Exception:
+        return False
+
+
+# ============================================================================
+# 主程序入口 - 主线程轮询模式
+# ============================================================================
+def main():
+    """
+    Streamlit 应用主入口
+    
+    采用主线程轮询模式：
+    1. 所有 st.* 调用都在主线程中执行
+    2. 使用 st.empty() 占位符实现局部更新
+    3. 使用 while True 循环 + time.sleep() 控制刷新频率
+    
+    这种模式彻底避免了 ScriptRunContext 线程冲突问题。
+    """
+    # 注入静态 CSS（只执行一次）
+    st.markdown(STATIC_CSS, unsafe_allow_html=True)
+    
+    # 获取 Translator 单例
+    translator = get_translator()
+    
+    # ===================== 侧边栏布局（静态结构） =====================
+    with st.sidebar:
+        st.markdown("## 📷 摄像头预览")
+        camera_placeholder = st.empty()
+        
+        st.markdown("---")
+        st.markdown("## 🎯 当前场景")
+        scene_placeholder = st.empty()
+        
+        st.markdown("---")
+        st.markdown("## 📊 系统状态")
+        status_placeholder = st.empty()
+        
+        st.markdown("---")
+        st.markdown("## 📝 情绪简报")
+        summary_placeholder = st.empty()
+        
+        st.markdown("---")
+        st.markdown("## 🔊 语音播报")
+        
+        # 初始化静音状态
+        if 'voice_muted' not in st.session_state:
+            st.session_state.voice_muted = False
+        
+        # 静音开关
+        voice_muted = st.checkbox("🔇 静音模式", value=st.session_state.voice_muted, key="voice_mute_cb")
+        st.session_state.voice_muted = voice_muted
+        
+        # 显示状态
+        if voice_muted:
+            st.caption("🔈 AI 语音已静音")
+        else:
+            st.caption("🔊 AI 语音已开启")
+        
+        st.markdown("---")
+        tts_clicked = st.button("🔊 手动播报状态", key="tts_btn")
+        
+        st.markdown("---")
+        st.markdown("## 🎯 注意力锚定")
+        anchor_status_placeholder = st.empty()
+        test_anchor_clicked = st.button("⚡ 测试视觉锚点", key="test_anchor_btn")
+        
+        st.markdown("---")
+        st.markdown("## 🎯 基准线校准")
+        calibration_status_placeholder = st.empty()
+        calibration_progress_placeholder = st.empty()
+        calibration_diff_placeholder = st.empty()
+        
+        # 校准按钮
+        col_cal1, col_cal2 = st.columns(2)
+        with col_cal1:
+            calibrate_clicked = st.button("📍 开始校准", key="calibrate_btn")
+        with col_cal2:
+            reset_cal_clicked = st.button("↩️ 重置", key="reset_cal_btn")
+    
+    # ===================== 主区域布局（静态结构） =====================
+    # 动态背景 CSS 占位符
+    bg_css_placeholder = st.empty()
+    
+    # 视觉锚点 Overlay 占位符
+    anchor_overlay = st.empty()
+    
+    # 主内容占位符
+    main_placeholder = st.empty()
+    
+    # ===================== 主循环 - 数据轮询与 UI 更新 =====================
+    # 初始化 ScenarioHub（场景识别）
+    scenario_hub = get_scenario_hub(translator) if is_translator_running() else None
+    
+    # 初始化 PhysicalAnchor（注意力锚定）
+    anchor_engine = None
+    if is_translator_running():
+        try:
+            anchor_engine = get_anchor_engine(translator._observer)
+        except Exception as e:
+            pass  # 锚定引擎初始化失败不影响主流程
+    
+    # 初始化 BaselineCalibrator（基准线校准）
+    calibrator = get_calibrator()
+    
+    while True:
+        # ----- 1. 从后端获取数据（纯数据操作） -----
+        if is_translator_running():
+            current_emotion = translator._observer.get_current_state()
+            is_alert = translator.is_alert_active
+            summary = translator.get_vibe_summary()
+            social_signal = translator.get_social_signal()  # 获取社交信号
+            history = translator.get_history()
+            current_duration = history[-1].get("duration", 0) if history else 0
+            frame = get_camera_frame(translator)
+            
+            # 获取场景信息
+            if scenario_hub:
+                current_scene = scenario_hub.detect_context()
+                scene_desc = scenario_hub.get_context_description()
+            else:
+                current_scene = "General"
+                scene_desc = "一般环境"
+        else:
+            current_emotion = "neutral"
+            is_alert = False
+            summary = "系统启动中..."
+            social_signal = "neutral"
+            current_duration = 0
+            frame = None
+            current_scene = "General"
+            scene_desc = "系统启动中..."
+        
+        config = EMOTION_CONFIG.get(current_emotion, EMOTION_CONFIG["neutral"])
+        zone = config.get("zone", "neutral")
+        zone_config = SAFETY_ZONE_COLORS.get(zone, SAFETY_ZONE_COLORS["neutral"])
+        
+        # ----- 2. 更新动态背景色（基于社交信号） -----
+        bg_css_placeholder.markdown(get_dynamic_css(social_signal), unsafe_allow_html=True)
+        
+        # ----- 2.5 更新视觉锚点 Overlay -----
+        # 手动测试按钮触发
+        if test_anchor_clicked:
+            st.session_state.test_anchor_until = time.time() + 1.5  # 显示 1.5 秒
+        
+        # 检查是否应显示锚点（自动触发或手动测试）
+        show_anchor = False
+        anchor_state_text = "空闲"
+        
+        if anchor_engine:
+            anchor_state = anchor_engine.current_state
+            if anchor_engine.is_holding_attention:
+                show_anchor = True
+                anchor_state_text = "🟡 注意力保持中"
+            elif hasattr(anchor_state, 'name'):
+                state_names = {
+                    'IDLE': '⭕ 空闲',
+                    'AROUSAL': '🔴 唤醒',
+                    'HOLDING': '🟡 保持',
+                    'COOLDOWN': '🟢 冷却'
+                }
+                anchor_state_text = state_names.get(anchor_state.name, str(anchor_state))
+        
+        # 手动测试模式
+        if st.session_state.get('test_anchor_until', 0) > time.time():
+            show_anchor = True
+            anchor_state_text = "⚡ 测试中"
+        
+        if show_anchor:
+            # 显示视觉锚点动画
+            anchor_overlay.markdown('''
+            <div class="anchor-overlay">
+                <div class="anchor-shape"></div>
+            </div>
+            ''', unsafe_allow_html=True)
+        else:
+            # 隐藏视觉锚点
+            anchor_overlay.empty()
+        
+        # 更新侧边栏锚定状态
+        anchor_status_placeholder.markdown(f'''
+        <div class="info-card">
+            <span style="font-size: 1rem;">{anchor_state_text}</span>
+        </div>
+        ''', unsafe_allow_html=True)
+        
+        # ----- 2.8 基准线校准器处理 -----
+        # 处理校准按钮点击
+        if calibrate_clicked and not calibrator.is_calibrating():
+            calibrator.start_calibration()
+        
+        if reset_cal_clicked:
+            calibrator.reset()
+        
+        # 获取原始情绪数据并输入校准器
+        raw_emotion_scores = None
+        emotion_diff = None
+        if is_translator_running():
+            raw_emotion_scores = translator._observer.get_raw_emotion_scores()
+            if raw_emotion_scores:
+                # 校准过程中持续输入数据
+                if calibrator.is_calibrating():
+                    calibrator.feed_emotion_data(raw_emotion_scores)
+                # 获取差分向量
+                emotion_diff = calibrator.get_normalized_data(raw_emotion_scores)
+        
+        # 获取校准进度
+        cal_progress = calibrator.get_calibration_progress()
+        
+        # 更新校准状态显示
+        if calibrator.is_calibrated():
+            cal_status_html = '<span style="color: #4CAF50;">✅ 已校准</span>'
+        elif calibrator.is_calibrating():
+            cal_status_html = '<span style="color: #FFB300;">⏳ 校准中...</span>'
+        else:
+            cal_status_html = '<span style="color: #9E9E9E;">⚪ 未校准</span>'
+        
+        calibration_status_placeholder.markdown(f'''
+        <div class="info-card">
+            {cal_status_html}
+        </div>
+        ''', unsafe_allow_html=True)
+        
+        # 更新校准进度条
+        if calibrator.is_calibrating():
+            progress_pct = cal_progress['percent']
+            calibration_progress_placeholder.markdown(f'''
+            <div style="margin: 8px 0;">
+                <div style="background: rgba(255,255,255,0.2); border-radius: 10px; overflow: hidden;">
+                    <div style="width: {progress_pct}%; height: 8px; background: linear-gradient(90deg, #4CAF50, #8BC34A); transition: width 0.3s;"></div>
+                </div>
+                <div style="font-size: 0.8rem; text-align: center; margin-top: 4px; opacity: 0.8;">
+                    {cal_progress['current']}/{cal_progress['total']} 帧
+                </div>
+            </div>
+            ''', unsafe_allow_html=True)
+        else:
+            calibration_progress_placeholder.empty()
+        
+        # 更新差分向量显示（只在已校准时显示）
+        if calibrator.is_calibrated() and emotion_diff:
+            # 找出变化最大的情绪
+            max_change_emotion = max(emotion_diff.keys(), key=lambda k: abs(emotion_diff[k]))
+            max_change_value = emotion_diff[max_change_emotion]
+            
+            # 根据变化方向设置颜色
+            if max_change_value > 3:
+                change_color = "#4CAF50"  # 绿色表示增强
+                change_icon = "⬆️"
+            elif max_change_value < -3:
+                change_color = "#F44336"  # 红色表示减弱
+                change_icon = "⬇️"
+            else:
+                change_color = "#9E9E9E"  # 灰色表示稳定
+                change_icon = "➖"
+            
+            # 情绪名称翻译
+            emotion_names = {
+                'angry': '愤怒', 'disgust': '厌恶', 'fear': '恐惧',
+                'happy': '开心', 'sad': '悲伤', 'surprise': '惊讶', 'neutral': '平静'
+            }
+            
+            calibration_diff_placeholder.markdown(f'''
+            <div class="info-card" style="font-size: 0.85rem;">
+                <div style="margin-bottom: 4px;">主要变化:</div>
+                <div style="color: {change_color}; font-weight: bold;">
+                    {change_icon} {emotion_names.get(max_change_emotion, max_change_emotion)}: {max_change_value:+.1f}%
+                </div>
+            </div>
+            ''', unsafe_allow_html=True)
+        else:
+            calibration_diff_placeholder.empty()
+        
+        # ----- 3. 更新侧边栏 - 摄像头预览 -----
+        if frame is not None:
+            camera_placeholder.image(frame, width="stretch")
+        else:
+            camera_placeholder.info("📷 等待摄像头连接...")
+        
+        # ----- 3.5 更新侧边栏 - 当前场景 -----
+        scene_icons = {
+            "Classroom": "🏫", "Office": "🏢", "Hospital": "🏥",
+            "Supermarket": "🛒", "Restaurant": "🍽️", "Street": "🛣️",
+            "Home": "🏠", "Library": "📚", "Gym": "🏋️", "Park": "🌳",
+            "Station": "🚉", "Mall": "🏬", "General": "🌐", "Unknown": "❓"
+        }
+        scene_icon = scene_icons.get(current_scene, "🌐")
+        scene_placeholder.markdown(f"""
+        <div class="info-card">
+            <span style="font-size: 1.5rem;">{scene_icon}</span>
+            <span style="font-size: 1.1rem; margin-left: 8px;">{current_scene}</span>
+            <div style="font-size: 0.85rem; opacity: 0.8; margin-top: 4px;">{scene_desc}</div>
+        </div>
+        """, unsafe_allow_html=True)
+        
+        # ----- 4. 更新侧边栏 - 系统状态 -----
+        status_class = "status-alert" if is_alert else "status-active"
+        status_text = "⚠️ 需要关注" if is_alert else "✓ 正常运行"
+        status_placeholder.markdown(f"""
+        <div class="info-card">
+            <span class="status-indicator {status_class}"></span>
+            <span style="font-size: 1.1rem;">{status_text}</span>
+        </div>
+        """, unsafe_allow_html=True)
+        
+        # ----- 5. 更新侧边栏 - 情绪简报 -----
+        summary_placeholder.markdown(f"""
+        <div class="info-card" style="font-size: 0.95rem; line-height: 1.6;">
+            {summary}
+        </div>
+        """, unsafe_allow_html=True)
+        
+        # ----- 6. 更新主区域 -----
+        # 计算进度条百分比
+        max_duration = 30
+        progress_percent = min(current_duration / max_duration * 100, 100)
+        
+        # 构建主区域 HTML - 使用 AI 建议替代静态建议
+        bubble_html = ""
+        if is_alert:
+            # 获取带场景感知的 Advisor
+            advisor = get_advisor(translator, scenario_hub)
+            
+            # 关联注意力锚定引擎（启用阻塞机制）
+            if anchor_engine:
+                advisor.set_anchor_engine(anchor_engine)
+            
+            ai_advice = advisor.get_latest_advice()
+            
+            # 初始化语音播报器并同步静音状态
+            broadcaster = get_voice_broadcaster(advisor)
+            broadcaster.set_muted(st.session_state.get('voice_muted', False))
+            
+            if ai_advice is None or ai_advice == "":
+                # 正在生成中或等待生成
+                bubble_html = '<div class="speech-bubble">💭 正在思考...</div>'
+            else:
+                # 显示 AI 生成的建议
+                bubble_html = f'<div class="speech-bubble">💡 {ai_advice}</div>'
+        
+        main_html = f"""
+        <div class="main-container">
+            <div class="zone-indicator">{zone_config["zone_label"]}</div>
+            <div class="giant-emoji">{config["emoji"]}</div>
+            <div class="emotion-label">{config["label"]}</div>
+            <div class="duration-bar-container">
+                <div class="duration-bar-fill" style="width: {progress_percent}%;"></div>
+            </div>
+            <div class="duration-text">已持续 {current_duration} 秒</div>
+            {bubble_html}
+        </div>
+        """
+        main_placeholder.markdown(main_html, unsafe_allow_html=True)
+        
+        # ----- 7. 处理 TTS 按钮点击 -----
+        if tts_clicked:
+            speech_text = f"{config['label']}。{get_social_suggestion(current_emotion)}"
+            speak_text(speech_text)
+        
+        # ----- 8. 控制刷新频率 -----
+        time.sleep(0.5)
+
+
+# ============================================================================
+# 程序入口
+# ============================================================================
+if __name__ == "__main__":
+    main()

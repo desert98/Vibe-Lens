@@ -1,0 +1,19 @@
+# Vibe-Lens 项目依赖
+# 安装方式: pip install -r requirements.txt
+
+# 后端依赖 (Observer 模块)
+opencv-python>=4.8.0
+deepface>=0.0.79
+numpy>=1.24.0
+
+# 翻译器模块无额外依赖（使用标准库）
+
+# UI 模块依赖
+streamlit>=1.28.0
+pyttsx3>=2.90
+
+# Agent 模块依赖 (Advisor)
+requests>=2.31.0
+
+# 语音模块依赖 (Voice Engine)
+pygame>=2.5.0
