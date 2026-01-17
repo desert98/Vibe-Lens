@@ -936,32 +936,9 @@ def main():
                         if st.button("🔄 重播", key="replay_btn", use_container_width=True):
                             video_processor.replay()
                     
-                    # 进度条 - 可拖动跳转
-                    progress = video_processor.get_progress()
-                    duration_sec = video_info['duration_seconds']
-                    current_sec = progress['current_ms'] / 1000
-                    
-                    # 显示时间
-                    time_display = f"{int(current_sec//60)}:{int(current_sec%60):02d} / {int(duration_sec//60)}:{int(duration_sec%60):02d}"
-                    
-                    if video_processor.is_finished():
-                        st.success(f"✅ 播放完成 | {time_display}")
-                    else:
-                        # 可拖动的进度条
-                        new_pos = st.slider(
-                            "播放进度",
-                            min_value=0.0,
-                            max_value=duration_sec,
-                            value=current_sec,
-                            step=0.5,
-                            format="%0.1fs",
-                            key="video_seek_slider",
-                            label_visibility="collapsed"
-                        )
-                        # 检测用户拖动（差距超过 1 秒表示用户主动拖动）
-                        if abs(new_pos - current_sec) > 1.0:
-                            video_processor.seek(new_pos * 1000)
-                        st.caption(time_display)
+                    # 进度条占位符（在主循环中更新）
+                    video_progress_placeholder = st.empty()
+                    st.session_state.video_progress_placeholder = video_progress_placeholder
         
         st.markdown("---")
     
@@ -1294,6 +1271,36 @@ def main():
                 camera_placeholder.info("🎥 等待视频播放...")
             else:
                 camera_placeholder.info("📷 等待摄像头连接...")
+        
+        # ----- 3.1 更新视频进度条（仅视频模式） -----
+        if is_video_mode and 'video_progress_placeholder' in st.session_state:
+            progress_ph = st.session_state.video_progress_placeholder
+            video_processor = get_video_processor()
+            if video_processor:
+                progress = video_processor.get_progress()
+                info = video_processor.get_video_info()
+                duration_sec = info['duration_seconds']
+                current_sec = progress['current_ms'] / 1000
+                percent = progress['percent']
+                
+                # 格式化时间显示
+                time_display = f"{int(current_sec//60)}:{int(current_sec%60):02d} / {int(duration_sec//60)}:{int(duration_sec%60):02d}"
+                
+                if video_processor.is_finished():
+                    progress_ph.success(f"✅ 播放完成 | {time_display}")
+                else:
+                    # 显示进度条和时间
+                    progress_ph.markdown(f'''
+                    <div style="margin: 8px 0;">
+                        <div style="background: rgba(255,255,255,0.2); border-radius: 10px; overflow: hidden; height: 8px;">
+                            <div style="width: {percent}%; height: 100%; background: linear-gradient(90deg, #2196F3, #4CAF50); transition: width 0.3s;"></div>
+                        </div>
+                        <div style="display: flex; justify-content: space-between; font-size: 0.8rem; margin-top: 4px; opacity: 0.9;">
+                            <span>{time_display}</span>
+                            <span>{percent:.1f}%</span>
+                        </div>
+                    </div>
+                    ''', unsafe_allow_html=True)
         
         # ----- 3.2 更新情绪轨迹图表（仅视频模式） -----
         if is_video_mode and emotion_trajectory and len(emotion_trajectory) >= 2:
