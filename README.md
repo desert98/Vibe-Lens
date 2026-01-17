@@ -6,6 +6,7 @@ colorTo: blue
 sdk: streamlit
 sdk_version: 1.28.0
 app_file: app.py
+python_version: "3.10"
 pinned: false
 license: mit
 ---
@@ -29,6 +30,7 @@ Vibe-Lens 是一款基于计算机视觉和人工智能的实时社交辅助工�
 | 🎯 **注意力锚定** | 社交对象出现时触发视觉锚点，引导用户关注 |
 | 📍 **基准线校准** | 建立个体化情绪基准线，检测相对变化 |
 | 🏠 **场景感知** | 识别当前环境，调整建议策略 |
+| 🎥 **视频分析** | 支持上传 MP4/MOV 视频进行离线情绪轨迹分析 |
 
 ---
 
@@ -142,7 +144,9 @@ streamlit run app.py
 
 | 区域 | 功能 |
 |------|------|
-| 📷 摄像头预览 | 实时显示摄像头画面 |
+| 🎯 输入模式 | 切换实时摄像头/视频分析模式 |
+| 📷/🎥 预览 | 实时显示摄像头/视频画面 |
+| 📈 情绪轨迹 | 视频模式下显示7种情绪变化曲线 |
 | 🎯 当前场景 | 显示识别到的环境类型 |
 | 📊 系统状态 | 正常运行 / 需要关注 |
 | 📝 情绪简报 | 对方情绪变化轨迹 |
@@ -174,6 +178,7 @@ streamlit run app.py
 | VoiceEngine | [README_VOICE.md](README_VOICE.md) | 语音播报引擎 |
 | PhysicalAnchor | [README_ANCHOR.md](README_ANCHOR.md) | 注意力锚定系统 |
 | BaselineCalibrator | [README_CALIBRATOR.md](README_CALIBRATOR.md) | 基准线校准器 |
+| VideoGateway | [README_GATEWAY.md](README_GATEWAY.md) | 视频分析网关 |
 | App (UI) | [README_UI.md](README_UI.md) | Streamlit 界面层 |
 
 ---
@@ -229,6 +234,23 @@ streamlit run app.py -- --simulate-scene=Hospital
 
 支持的场景：`Classroom`, `Hospital`, `Office`, `Restaurant`, `Home`, `Library`, `Park` 等
 
+### 视频分析模式
+
+适用于云端部署或无摄像头环境：
+
+1. 在侧边栏选择 **"上传视频分析"模式**
+2. 点击上传区域，选择 MP4/MOV 视频文件
+3. 点击 **"▶️ 播放"** 开始分析
+4. 查看实时情绪轨迹图表
+
+```
+视频模式特有功能：
+├─ 🎥 视频预览窗口
+├─ ▶️⏸️⏹️ 播放控制
+├─ 📈 情绪轨迹图表 (7种情绪曲线)
+└─ 📊 播放进度条
+```
+
 ---
 
 ## 技术栈
@@ -254,6 +276,7 @@ vibe-lens/
 ├── scenario_hub.py     # 场景识别模块
 ├── voice_engine.py     # 语音播报引擎
 ├── anchor_engine.py    # 注意力锚定系统
+├── video_gateway.py    # 视频分析网关
 ├── requirements.txt    # 项目依赖
 ├── start.ps1           # PowerShell 启动脚本
 ├── start.bat           # CMD 启动脚本

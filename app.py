@@ -22,7 +22,8 @@ import streamlit as st
 import time
 import cv2
 import numpy as np
-from typing import Optional, Dict
+import pandas as pd
+from typing import Optional, Dict, List
 
 # 导入后端模块（仅作为数据生产者）
 from translator import VibeTranslator, BaselineCalibrator
@@ -30,6 +31,7 @@ from advisor import VibeAdvisor
 from voice_engine import AutoVoiceBroadcaster
 from scenario_hub import ScenarioHub
 from anchor_engine import PhysicalAnchor, AnchorEvent
+from video_gateway import VideoProcessor
 
 # ============================================================================
 # 页面配置（必须在最前面，只能调用一次）
@@ -572,6 +574,156 @@ def get_calibrator() -> BaselineCalibrator:
     return st.session_state.calibrator
 
 
+def get_video_processor() -> Optional[VideoProcessor]:
+    """
+    获取 VideoProcessor 实例
+    
+    仅在视频模式下创建和返回。
+    
+    Returns:
+        Optional[VideoProcessor]: 视频处理器实例，未初始化时返回 None
+    """
+    return st.session_state.get('video_processor', None)
+
+
+def create_video_processor(uploaded_file) -> Optional[VideoProcessor]:
+    """
+    创建并初始化 VideoProcessor
+    
+    Args:
+        uploaded_file: Streamlit 上传的文件对象
+    
+    Returns:
+        Optional[VideoProcessor]: 初始化成功的处理器，失败返回 None
+    """
+    # 清理旧的处理器
+    if 'video_processor' in st.session_state and st.session_state.video_processor:
+        st.session_state.video_processor.stop()
+    
+    processor = VideoProcessor(
+        analysis_interval_ms=500,
+        confidence_threshold=0.6,
+        playback_speed=1.0
+    )
+    
+    if processor.load_video(uploaded_file):
+        st.session_state.video_processor = processor
+        return processor
+    
+    return None
+
+
+def get_video_frame(processor: VideoProcessor) -> Optional[np.ndarray]:
+    """
+    从 VideoProcessor 获取当前视频帧
+    
+    Args:
+        processor: VideoProcessor 实例
+    
+    Returns:
+        Optional[np.ndarray]: 视频帧（RGB格式，已缩放）或 None
+    """
+    try:
+        if processor._current_frame is not None:
+            with processor._frame_lock:
+                frame = processor._current_frame.copy()
+            # BGR 转 RGB
+            frame_rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+            # 缩小预览尺寸
+            h, w = frame_rgb.shape[:2]
+            new_w = 280
+            new_h = int(h * new_w / w)
+            return cv2.resize(frame_rgb, (new_w, new_h))
+    except Exception:
+        pass
+    return None
+
+
+def build_emotion_trajectory_chart(trajectory: List[Dict]) -> Optional[object]:
+    """
+    构建情绪轨迹可视化图表
+    
+    使用 Plotly 绘制 7 种基本情绪的变化曲线。
+    
+    Args:
+        trajectory: 情绪轨迹数据列表
+    
+    Returns:
+        Plotly Figure 对象，数据不足时返回 None
+    """
+    if not trajectory or len(trajectory) < 2:
+        return None
+    
+    try:
+        import plotly.graph_objects as go
+        from plotly.subplots import make_subplots
+        
+        # 情绪配色和中文名称
+        emotion_config = {
+            'happy': {'color': '#4CAF50', 'name': '开心'},
+            'sad': {'color': '#2196F3', 'name': '难过'},
+            'angry': {'color': '#F44336', 'name': '愤怒'},
+            'fear': {'color': '#9C27B0', 'name': '恐惧'},
+            'surprise': {'color': '#FF9800', 'name': '惊讶'},
+            'disgust': {'color': '#795548', 'name': '厌恶'},
+            'neutral': {'color': '#607D8B', 'name': '平静'}
+        }
+        
+        # 提取时间序列和情绪分数
+        timestamps = [p['timestamp_ms'] / 1000 for p in trajectory]  # 转换为秒
+        
+        fig = go.Figure()
+        
+        # 为每种情绪添加曲线
+        for emotion, config in emotion_config.items():
+            values = []
+            for p in trajectory:
+                scores = p.get('scores', {})
+                values.append(scores.get(emotion, 0))
+            
+            fig.add_trace(go.Scatter(
+                x=timestamps,
+                y=values,
+                mode='lines',
+                name=config['name'],
+                line=dict(color=config['color'], width=2),
+                hovertemplate=f"{config['name']}: %{{y:.1f}}%<br>时间: %{{x:.1f}}s<extra></extra>"
+            ))
+        
+        # 更新布局
+        fig.update_layout(
+            title=dict(
+                text='📈 情绪轨迹 (The Mood Tracker)',
+                font=dict(size=16)
+            ),
+            xaxis_title='时间 (秒)',
+            yaxis_title='情绪强度 (%)',
+            hovermode='x unified',
+            legend=dict(
+                orientation='h',
+                yanchor='bottom',
+                y=1.02,
+                xanchor='center',
+                x=0.5
+            ),
+            height=350,
+            margin=dict(l=50, r=20, t=80, b=50),
+            plot_bgcolor='rgba(0,0,0,0)',
+            paper_bgcolor='rgba(0,0,0,0)',
+            font=dict(color='#e0e0e0')
+        )
+        
+        fig.update_xaxes(showgrid=True, gridcolor='rgba(255,255,255,0.1)')
+        fig.update_yaxes(showgrid=True, gridcolor='rgba(255,255,255,0.1)', range=[0, 100])
+        
+        return fig
+        
+    except ImportError:
+        return None
+    except Exception:
+        return None
+
+
 # ============================================================================
 # 社交建议内容生成
 # ============================================================================
@@ -660,18 +812,123 @@ def main():
     2. 使用 st.empty() 占位符实现局部更新
     3. 使用 while True 循环 + time.sleep() 控制刷新频率
     
-    这种模式彻底避免了 ScriptRunContext 线程冲突问题。
+    支持两种输入模式：
+    - 实时模式: 使用摄像头输入（仅限本地）
+    - 视频分析: 上传视频文件进行离线分析
     """
     # 注入静态 CSS（只执行一次）
     st.markdown(STATIC_CSS, unsafe_allow_html=True)
     
-    # 获取 Translator 单例
-    translator = get_translator()
+    # ===================== 模式切换（页面顶部） =====================
+    st.markdown("""<style>
+        .mode-selector { 
+            position: fixed; top: 60px; right: 20px; z-index: 9999; 
+            background: rgba(255,255,255,0.95); padding: 10px 15px; 
+            border-radius: 10px; box-shadow: 0 2px 10px rgba(0,0,0,0.2);
+        }
+        .mode-selector .stRadio > div { flex-direction: row !important; gap: 10px; }
+    </style>""", unsafe_allow_html=True)
+    
+    # 初始化模式状态（云端环境默认视频模式）
+    import os
+    is_cloud_env = os.environ.get('MODELSCOPE_ENVIRONMENT') or os.environ.get('SPACE_ID')
+    default_mode = "上传视频分析" if is_cloud_env else "实时模式(仅限本地)"
+    
+    if 'input_mode' not in st.session_state:
+        st.session_state.input_mode = default_mode
+    
+    # 模式切换放在侧边栏最上方
+    with st.sidebar:
+        st.markdown("## 🎯 输入模式")
+        input_mode = st.radio(
+            "选择数据源",
+            ["实时模式(仅限本地)", "上传视频分析"],
+            index=0 if st.session_state.input_mode == "实时模式(仅限本地)" else 1,
+            key="mode_radio",
+            help="实时模式使用摄像头，视频模式支持上传MP4/MOV文件"
+        )
+        st.session_state.input_mode = input_mode
+        
+        is_video_mode = (input_mode == "上传视频分析")
+        
+        # 视频模式下的文件上传
+        uploaded_file = None
+        video_processor = None
+        
+        if is_video_mode:
+            st.markdown("---")
+            st.markdown("## 📹 视频文件")
+            uploaded_file = st.file_uploader(
+                "上传视频",
+                type=['mp4', 'mov', 'avi', 'mkv'],
+                key="video_uploader",
+                help="支持 MP4, MOV, AVI, MKV 格式"
+            )
+            
+            if uploaded_file:
+                # 检查是否需要重新加载视频
+                current_name = st.session_state.get('current_video_name', None)
+                if current_name != uploaded_file.name:
+                    st.session_state.current_video_name = uploaded_file.name
+                    with st.spinner("正在加载视频..."):
+                        video_processor = create_video_processor(uploaded_file)
+                        if video_processor:
+                            st.success(f"视频加载成功: {uploaded_file.name}")
+                        else:
+                            st.error("视频加载失败，请检查文件格式")
+                else:
+                    video_processor = get_video_processor()
+                
+                # 视频控制按钮
+                if video_processor:
+                    video_info = video_processor.get_video_info()
+                    st.caption(f"时长: {video_info['duration_seconds']:.1f}s | FPS: {video_info['fps']:.1f}")
+                    
+                    col1, col2, col3 = st.columns(3)
+                    with col1:
+                        if st.button("▶️ 播放", key="play_btn", disabled=video_processor.is_running):
+                            video_processor.start()
+                    with col2:
+                        if st.button("⏸️ 暂停", key="pause_btn"):
+                            if video_processor.is_paused():
+                                video_processor.resume()
+                            else:
+                                video_processor.pause()
+                    with col3:
+                        if st.button("⏹️ 停止", key="stop_btn"):
+                            video_processor.stop()
+                    
+                    # 播放进度
+                    progress = video_processor.get_progress()
+                    st.progress(progress['percent'] / 100, text=f"{progress['percent']:.1f}%")
+        
+        st.markdown("---")
+    
+    # ===================== 根据模式初始化数据源 =====================
+    translator = None
+    observer_source = None  # 统一的数据源接口
+    
+    if is_video_mode:
+        video_processor = get_video_processor()
+        if video_processor and video_processor.is_running:
+            observer_source = video_processor
+    else:
+        # 实时模式 - 使用 Translator
+        translator = get_translator()
+        if is_translator_running():
+            observer_source = translator._observer
     
     # ===================== 侧边栏布局（静态结构） =====================
     with st.sidebar:
-        st.markdown("## 📷 摄像头预览")
+        # 摄像头/视频预览
+        if is_video_mode:
+            st.markdown("## 🎥 视频预览")
+        else:
+            st.markdown("## 📷 摄像头预览")
         camera_placeholder = st.empty()
+        
+        # 视频模式下的情绪轨迹图表
+        trajectory_placeholder = st.empty()
         
         st.markdown("---")
         st.markdown("## 🎯 当前场景")
@@ -734,12 +991,14 @@ def main():
     main_placeholder = st.empty()
     
     # ===================== 主循环 - 数据轮询与 UI 更新 =====================
-    # 初始化 ScenarioHub（场景识别）
-    scenario_hub = get_scenario_hub(translator) if is_translator_running() else None
+    # 初始化 ScenarioHub（场景识别）- 仅实时模式
+    scenario_hub = None
+    if not is_video_mode and is_translator_running():
+        scenario_hub = get_scenario_hub(translator)
     
-    # 初始化 PhysicalAnchor（注意力锚定）
+    # 初始化 PhysicalAnchor（注意力锚定）- 仅实时模式
     anchor_engine = None
-    if is_translator_running():
+    if not is_video_mode and is_translator_running():
         try:
             anchor_engine = get_anchor_engine(translator._observer)
         except Exception as e:
@@ -750,11 +1009,53 @@ def main():
     
     while True:
         # ----- 1. 从后端获取数据（纯数据操作） -----
-        if is_translator_running():
+        # 视频模式的情绪轨迹数据
+        emotion_trajectory = []
+        video_progress = None
+        
+        if is_video_mode:
+            # 视频模式 - 从 VideoProcessor 获取数据
+            video_processor = get_video_processor()
+            if video_processor and video_processor.is_running:
+                current_emotion = video_processor.get_current_state()
+                target_state = video_processor.get_social_target_state()
+                is_alert = False  # 视频模式不触发预警
+                summary = f"视频分析中 - 当前情绪: {current_emotion.capitalize()}"
+                social_signal = "neutral"  # 默认中性
+                
+                # 根据情绪设置社交信号
+                if current_emotion in {'angry', 'fear', 'disgust'}:
+                    social_signal = 'danger'
+                    is_alert = True
+                elif current_emotion in {'sad'}:
+                    social_signal = 'warning'
+                elif current_emotion in {'happy', 'surprise'}:
+                    social_signal = 'positive'
+                
+                current_duration = 0
+                frame = get_video_frame(video_processor)
+                
+                # 获取情绪轨迹数据
+                emotion_trajectory = video_processor.get_emotion_trajectory()
+                video_progress = video_processor.get_progress()
+                
+                current_scene = "Video"
+                scene_desc = f"视频分析 ({video_progress['percent']:.1f}%)"
+            else:
+                current_emotion = "neutral"
+                is_alert = False
+                summary = "等待视频播放..."
+                social_signal = "neutral"
+                current_duration = 0
+                frame = None
+                current_scene = "Video"
+                scene_desc = "请上传视频并点击播放"
+        elif is_translator_running():
+            # 实时模式 - 从 Translator 获取数据
             current_emotion = translator._observer.get_current_state()
             is_alert = translator.is_alert_active
             summary = translator.get_vibe_summary()
-            social_signal = translator.get_social_signal()  # 获取社交信号
+            social_signal = translator.get_social_signal()
             history = translator.get_history()
             current_duration = history[-1].get("duration", 0) if history else 0
             frame = get_camera_frame(translator)
@@ -767,13 +1068,14 @@ def main():
                 current_scene = "General"
                 scene_desc = "一般环境"
         else:
+            # 系统启动中
             current_emotion = "neutral"
             is_alert = False
-            summary = "系统启动中..."
+            summary = "系统启动中..." if not is_video_mode else "等待视频播放..."
             social_signal = "neutral"
             current_duration = 0
             frame = None
-            current_scene = "General"
+            current_scene = "Video" if is_video_mode else "General"
             scene_desc = "系统启动中..."
         
         config = EMOTION_CONFIG.get(current_emotion, EMOTION_CONFIG["neutral"])
@@ -840,14 +1142,21 @@ def main():
         # 获取原始情绪数据并输入校准器
         raw_emotion_scores = None
         emotion_diff = None
-        if is_translator_running():
+        
+        # 根据模式获取原始情绪分数
+        if is_video_mode:
+            video_processor = get_video_processor()
+            if video_processor and video_processor.is_running:
+                raw_emotion_scores = video_processor.get_raw_emotion_scores()
+        elif is_translator_running():
             raw_emotion_scores = translator._observer.get_raw_emotion_scores()
-            if raw_emotion_scores:
-                # 校准过程中持续输入数据
-                if calibrator.is_calibrating():
-                    calibrator.feed_emotion_data(raw_emotion_scores)
-                # 获取差分向量
-                emotion_diff = calibrator.get_normalized_data(raw_emotion_scores)
+        
+        if raw_emotion_scores:
+            # 校准过程中持续输入数据
+            if calibrator.is_calibrating():
+                calibrator.feed_emotion_data(raw_emotion_scores)
+            # 获取差分向量
+            emotion_diff = calibrator.get_normalized_data(raw_emotion_scores)
         
         # 获取校准进度
         cal_progress = calibrator.get_calibration_progress()
@@ -916,18 +1225,34 @@ def main():
         else:
             calibration_diff_placeholder.empty()
         
-        # ----- 3. 更新侧边栏 - 摄像头预览 -----
+        # ----- 3. 更新侧边栏 - 摄像头/视频预览 -----
         if frame is not None:
             camera_placeholder.image(frame, width="stretch")
         else:
-            camera_placeholder.info("📷 等待摄像头连接...")
+            if is_video_mode:
+                camera_placeholder.info("🎥 等待视频播放...")
+            else:
+                camera_placeholder.info("📷 等待摄像头连接...")
+        
+        # ----- 3.2 更新情绪轨迹图表（仅视频模式） -----
+        if is_video_mode and emotion_trajectory and len(emotion_trajectory) >= 2:
+            trajectory_chart = build_emotion_trajectory_chart(emotion_trajectory)
+            if trajectory_chart:
+                trajectory_placeholder.plotly_chart(
+                    trajectory_chart, 
+                    use_container_width=True,
+                    config={'displayModeBar': False}
+                )
+        else:
+            trajectory_placeholder.empty()
         
         # ----- 3.5 更新侧边栏 - 当前场景 -----
         scene_icons = {
             "Classroom": "🏫", "Office": "🏢", "Hospital": "🏥",
             "Supermarket": "🛒", "Restaurant": "🍽️", "Street": "🛣️",
             "Home": "🏠", "Library": "📚", "Gym": "🏋️", "Park": "🌳",
-            "Station": "🚉", "Mall": "🏬", "General": "🌐", "Unknown": "❓"
+            "Station": "🚉", "Mall": "🏬", "General": "🌐", "Unknown": "❓",
+            "Video": "🎥"  # 视频分析模式
         }
         scene_icon = scene_icons.get(current_scene, "🌐")
         scene_placeholder.markdown(f"""
@@ -962,8 +1287,8 @@ def main():
         
         # 构建主区域 HTML - 使用 AI 建议替代静态建议
         bubble_html = ""
-        if is_alert:
-            # 获取带场景感知的 Advisor
+        if is_alert and not is_video_mode and translator:
+            # 获取带场景感知的 Advisor（仅实时模式）
             advisor = get_advisor(translator, scenario_hub)
             
             # 关联注意力锚定引擎（启用阻塞机制）
@@ -982,6 +1307,10 @@ def main():
             else:
                 # 显示 AI 生成的建议
                 bubble_html = f'<div class="speech-bubble">💡 {ai_advice}</div>'
+        elif is_alert and is_video_mode:
+            # 视频模式下显示静态建议
+            suggestion = get_social_suggestion(current_emotion)
+            bubble_html = f'<div class="speech-bubble">💡 {suggestion}</div>'
         
         main_html = f"""
         <div class="main-container">
