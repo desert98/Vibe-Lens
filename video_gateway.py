@@ -417,13 +417,9 @@ class VideoProcessor:
         """
         停止视频处理器并释放资源
         
-        安全地停止所有线程，释放视频资源，清理临时文件。
+        安全地停止所有线程，释放视频资源，但保留视频路径以便重播。
         此方法是幂等的，可以多次调用。
         """
-        if not self._running:
-            logger.debug("VideoProcessor 未在运行，无需停止")
-            return
-        
         logger.info("正在停止 VideoProcessor...")
         
         # 发送停止信号
@@ -437,13 +433,10 @@ class VideoProcessor:
         if self._analysis_thread and self._analysis_thread.is_alive():
             self._analysis_thread.join(timeout=2.0)
         
-        # 释放视频资源
+        # 释放视频资源（保留路径以便重播）
         if self._capture:
             self._capture.release()
             self._capture = None
-        
-        # 清理临时文件
-        self._cleanup_temp_file()
         
         # 清理状态
         self._playback_thread = None
@@ -452,6 +445,42 @@ class VideoProcessor:
         self._running = False
         
         logger.info("VideoProcessor 已停止")
+    
+    def replay(self) -> bool:
+        """
+        重播视频
+        
+        从头开始播放视频，重置所有状态。
+        
+        Returns:
+            bool: 成功返回 True
+        """
+        # 先停止当前播放
+        if self._running:
+            self._stop_event.set()
+            self._pause_event.set()
+            if self._playback_thread and self._playback_thread.is_alive():
+                self._playback_thread.join(timeout=2.0)
+            if self._analysis_thread and self._analysis_thread.is_alive():
+                self._analysis_thread.join(timeout=2.0)
+            self._running = False
+        
+        # 释放旧的 capture
+        if self._capture:
+            self._capture.release()
+            self._capture = None
+        
+        # 重新打开视频文件
+        if not self._video_path:
+            logger.error("没有视频文件路径，无法重播")
+            return False
+        
+        if not self._validate_and_open_video():
+            logger.error("重新打开视频失败")
+            return False
+        
+        # 启动播放
+        return self.start()
     
     def pause(self) -> None:
         """暂停视频播放"""

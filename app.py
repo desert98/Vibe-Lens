@@ -917,27 +917,29 @@ def main():
                     video_info = video_processor.get_video_info()
                     st.caption(f"时长: {video_info['duration_seconds']:.1f}s | FPS: {video_info['fps']:.1f}")
                     
-                    col1, col2, col3 = st.columns(3)
+                    # 第一行：播放/暂停
+                    col1, col2 = st.columns(2)
                     with col1:
-                        if st.button("▶️ 播放", key="play_btn", disabled=video_processor.is_running):
-                            # 再次检查状态，防止 Streamlit rerun 延迟导致重复启动
+                        is_playing = video_processor.is_running and not video_processor.is_paused()
+                        if st.button("▶️ 播放" if not is_playing else "⏸️ 暂停", 
+                                    key="play_pause_btn", use_container_width=True):
                             if not video_processor.is_running:
-                                video_processor.start()
-                            else:
-                                st.toast("视频已在播放中")
-                    with col2:
-                        if st.button("⏸️ 暂停", key="pause_btn"):
-                            if video_processor.is_paused():
+                                # 还没开始播放，尝试启动
+                                if not video_processor.start():
+                                    # start 失败，可能需要重播
+                                    video_processor.replay()
+                            elif video_processor.is_paused():
                                 video_processor.resume()
                             else:
                                 video_processor.pause()
-                    with col3:
-                        if st.button("⏹️ 停止", key="stop_btn"):
-                            video_processor.stop()
+                    with col2:
+                        if st.button("🔄 重播", key="replay_btn", use_container_width=True):
+                            video_processor.replay()
                     
                     # 播放进度
                     progress = video_processor.get_progress()
-                    st.progress(progress['percent'] / 100, text=f"{progress['percent']:.1f}%")
+                    progress_text = "播放完成" if video_processor.is_finished() else f"{progress['percent']:.1f}%"
+                    st.progress(progress['percent'] / 100, text=progress_text)
         
         st.markdown("---")
     
