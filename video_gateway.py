@@ -921,11 +921,17 @@ class VideoProcessor:
         Returns:
             Dict: 视频元数据
         """
+        # 从 frame_center 计算宽高
+        width = self._frame_center[0] * 2 if self._frame_center else 0
+        height = self._frame_center[1] * 2 if self._frame_center else 0
+        
         return {
             'fps': self._video_fps,
             'total_frames': self._total_frames,
             'duration_ms': self._video_duration_ms,
             'duration_seconds': self._video_duration_ms / 1000,
+            'width': width,
+            'height': height,
             'frame_center': self._frame_center,
             'current_frame_index': self._current_frame_index,
             'playback_speed': self._playback_speed
