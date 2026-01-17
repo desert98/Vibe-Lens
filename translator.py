@@ -938,6 +938,517 @@ class BaselineCalibrator:
 
 
 # ============================================================================
+# 坐标平滑追踪器 (Smooth Tracker)
+# ============================================================================
+class SmoothTracker:
+    """
+    人脸坐标平滑追踪器 - 基于指数加权移动平均(EMA)的坐标稳定器
+    
+    该类用于解决人脸检测坐标抖动导致的UI元素跳动问题，
+    通过EMA算法对检测到的人脸边界框坐标进行平滑处理。
+    
+    核心特性：
+        - EMA平滑：对x、y、w、h四个维度独立平滑
+        - 位置预测：检测丢失时保持轨迹连续性（优雅衰减）
+        - 插值恢复：检测恢复时平滑过渡回实际位置
+        - 线程安全：支持多线程环境下的安全调用
+    
+    设计特点：
+        - 高内聚：独立处理坐标平滑，不依赖UI层
+        - 低耦合：通过标准API供外部模块调用
+        - 容错设计：异常数据不会导致系统崩溃
+    
+    EMA算法说明：
+        smoothed = alpha * current + (1 - alpha) * previous
+        - alpha ∈ (0, 1]，较小值=更强平滑但响应慢，较大值=更快响应但平滑弱
+        - 推荐值：实时摄像头 0.3-0.5，视频分析 0.2-0.4
+    
+    使用示例：
+        >>> tracker = SmoothTracker(alpha=0.4)
+        >>> # 每帧更新检测结果
+        >>> tracker.update(x=100, y=150, w=200, h=250)
+        >>> # 获取平滑后的坐标
+        >>> rect = tracker.get_smoothed_rect()
+        >>> print(rect)  # {'x': 100, 'y': 150, 'w': 200, 'h': 250, 'valid': True}
+    """
+    
+    # 默认平滑系数
+    DEFAULT_ALPHA = 0.4
+    
+    # 检测丢失后的最大保持帧数（优雅衰减阈值）
+    MAX_MISSING_FRAMES = 15
+    
+    # 衰减开始的帧数
+    DECAY_START_FRAME = 5
+    
+    # 恢复插值的帧数
+    RECOVERY_FRAMES = 5
+    
+    def __init__(
+        self,
+        alpha: float = DEFAULT_ALPHA,
+        max_missing_frames: int = MAX_MISSING_FRAMES,
+        enable_prediction: bool = True
+    ):
+        """
+        初始化坐标平滑追踪器
+        
+        Args:
+            alpha: EMA平滑系数，范围 (0, 1]。
+                   - 0.2-0.3: 强平滑，适合抖动严重场景
+                   - 0.4-0.5: 平衡模式，推荐用于实时摄像头
+                   - 0.6-0.8: 弱平滑，适合需要快速跟随的场景
+            max_missing_frames: 检测丢失后保持平滑位置的最大帧数
+            enable_prediction: 是否启用位置预测（速度外推）
+        
+        Raises:
+            ValueError: 当 alpha 不在有效范围内时抛出
+        """
+        if not (0 < alpha <= 1):
+            raise ValueError(f"alpha 必须在 (0, 1] 范围内，当前值: {alpha}")
+        
+        self._alpha = alpha
+        self._max_missing_frames = max_missing_frames
+        self._enable_prediction = enable_prediction
+        
+        # 平滑后的坐标状态
+        self._smoothed_x: Optional[float] = None
+        self._smoothed_y: Optional[float] = None
+        self._smoothed_w: Optional[float] = None
+        self._smoothed_h: Optional[float] = None
+        
+        # 速度估计（用于位置预测）
+        self._velocity_x: float = 0.0
+        self._velocity_y: float = 0.0
+        
+        # 上一帧的原始坐标（用于速度计算）
+        self._last_raw_x: Optional[float] = None
+        self._last_raw_y: Optional[float] = None
+        
+        # 丢失检测计数器
+        self._missing_count: int = 0
+        
+        # 恢复插值状态
+        self._recovery_count: int = 0
+        self._recovery_target_x: Optional[float] = None
+        self._recovery_target_y: Optional[float] = None
+        self._recovery_target_w: Optional[float] = None
+        self._recovery_target_h: Optional[float] = None
+        
+        # 线程锁
+        self._lock = threading.Lock()
+        
+        # 状态标记
+        self._is_tracking = False
+        self._is_valid = False
+        
+        # 统计信息
+        self._total_frames = 0
+        self._missing_frames = 0
+        
+        logger.info(
+            f"SmoothTracker 初始化完成 - "
+            f"alpha: {alpha}, max_missing: {max_missing_frames}, "
+            f"prediction: {enable_prediction}"
+        )
+    
+    def update(
+        self,
+        x: Optional[float] = None,
+        y: Optional[float] = None,
+        w: Optional[float] = None,
+        h: Optional[float] = None,
+        detected: bool = True
+    ) -> None:
+        """
+        更新检测坐标（每帧调用）
+        
+        根据输入的检测结果更新平滑状态。支持三种情况：
+        1. 正常检测：使用EMA平滑坐标
+        2. 检测丢失：使用位置预测/优雅衰减保持轨迹
+        3. 检测恢复：使用插值平滑过渡到新位置
+        
+        Args:
+            x: 边界框左上角x坐标，检测丢失时传None
+            y: 边界框左上角y坐标，检测丢失时传None
+            w: 边界框宽度，检测丢失时传None
+            h: 边界框高度，检测丢失时传None
+            detected: 是否成功检测到人脸，False表示检测丢失
+        
+        Example:
+            >>> # 正常检测
+            >>> tracker.update(x=100, y=150, w=200, h=250)
+            >>> # 检测丢失
+            >>> tracker.update(detected=False)
+        """
+        with self._lock:
+            self._total_frames += 1
+            
+            # 判断是否有有效输入
+            has_valid_input = (
+                detected and 
+                x is not None and 
+                y is not None and 
+                w is not None and 
+                h is not None
+            )
+            
+            if has_valid_input:
+                self._handle_detection(x, y, w, h)
+            else:
+                self._handle_missing()
+    
+    def _handle_detection(self, x: float, y: float, w: float, h: float) -> None:
+        """
+        处理正常检测情况
+        
+        Args:
+            x, y, w, h: 检测到的边界框坐标
+        """
+        # 检查是否从丢失状态恢复
+        if self._missing_count > 0 and self._smoothed_x is not None:
+            # 启动恢复插值
+            self._start_recovery(x, y, w, h)
+            self._missing_count = 0
+            return
+        
+        self._missing_count = 0
+        
+        # 首次检测 - 直接使用当前坐标
+        if not self._is_tracking:
+            self._smoothed_x = float(x)
+            self._smoothed_y = float(y)
+            self._smoothed_w = float(w)
+            self._smoothed_h = float(h)
+            self._is_tracking = True
+            self._is_valid = True
+            logger.debug(f"开始追踪: ({x:.1f}, {y:.1f}, {w:.1f}, {h:.1f})")
+        else:
+            # EMA平滑更新
+            self._smoothed_x = self._ema(x, self._smoothed_x)
+            self._smoothed_y = self._ema(y, self._smoothed_y)
+            self._smoothed_w = self._ema(w, self._smoothed_w)
+            self._smoothed_h = self._ema(h, self._smoothed_h)
+        
+        # 更新速度估计
+        if self._last_raw_x is not None and self._enable_prediction:
+            self._velocity_x = self._ema(
+                x - self._last_raw_x, 
+                self._velocity_x, 
+                alpha=0.3  # 速度使用较小的平滑系数
+            )
+            self._velocity_y = self._ema(
+                y - self._last_raw_y, 
+                self._velocity_y, 
+                alpha=0.3
+            )
+        
+        self._last_raw_x = x
+        self._last_raw_y = y
+        self._is_valid = True
+        
+        # 处理恢复插值
+        if self._recovery_count > 0:
+            self._process_recovery()
+    
+    def _handle_missing(self) -> None:
+        """
+        处理检测丢失情况
+        
+        使用位置预测和优雅衰减机制保持轨迹连续性。
+        """
+        self._missing_frames += 1
+        
+        if not self._is_tracking:
+            # 从未追踪过，无法预测
+            self._is_valid = False
+            return
+        
+        self._missing_count += 1
+        
+        if self._missing_count > self._max_missing_frames:
+            # 超过最大丢失帧数，停止追踪
+            self._is_valid = False
+            logger.debug(f"检测丢失超过 {self._max_missing_frames} 帧，停止追踪")
+            return
+        
+        # 位置预测（基于速度外推）
+        if self._enable_prediction and self._missing_count <= self.DECAY_START_FRAME:
+            # 早期丢失：使用速度预测
+            decay_factor = 0.8 ** self._missing_count  # 速度衰减
+            self._smoothed_x += self._velocity_x * decay_factor
+            self._smoothed_y += self._velocity_y * decay_factor
+            logger.debug(
+                f"位置预测 [帧{self._missing_count}]: "
+                f"({self._smoothed_x:.1f}, {self._smoothed_y:.1f})"
+            )
+        else:
+            # 后期丢失：位置保持（优雅衰减阶段）
+            # 坐标保持不变，但逐渐降低有效性
+            pass
+        
+        self._is_valid = True  # 在最大丢失帧数内仍视为有效
+    
+    def _start_recovery(self, x: float, y: float, w: float, h: float) -> None:
+        """
+        启动恢复插值
+        
+        当检测从丢失状态恢复时，不立即跳转到新位置，
+        而是通过插值平滑过渡。
+        
+        Args:
+            x, y, w, h: 恢复检测到的新坐标
+        """
+        self._recovery_count = self.RECOVERY_FRAMES
+        self._recovery_target_x = float(x)
+        self._recovery_target_y = float(y)
+        self._recovery_target_w = float(w)
+        self._recovery_target_h = float(h)
+        
+        logger.debug(
+            f"启动恢复插值: 当前({self._smoothed_x:.1f}, {self._smoothed_y:.1f}) "
+            f"-> 目标({x:.1f}, {y:.1f})"
+        )
+    
+    def _process_recovery(self) -> None:
+        """
+        处理恢复插值
+        
+        使用线性插值逐步过渡到目标位置。
+        """
+        if self._recovery_count <= 0:
+            return
+        
+        # 计算插值因子（从0到1逐渐增加）
+        t = 1.0 - (self._recovery_count - 1) / self.RECOVERY_FRAMES
+        
+        # 使用缓动函数使过渡更自然（ease-out）
+        t = 1.0 - (1.0 - t) ** 2
+        
+        # 线性插值
+        if self._recovery_target_x is not None:
+            self._smoothed_x = self._lerp(self._smoothed_x, self._recovery_target_x, t)
+            self._smoothed_y = self._lerp(self._smoothed_y, self._recovery_target_y, t)
+            self._smoothed_w = self._lerp(self._smoothed_w, self._recovery_target_w, t)
+            self._smoothed_h = self._lerp(self._smoothed_h, self._recovery_target_h, t)
+        
+        self._recovery_count -= 1
+        
+        if self._recovery_count == 0:
+            # 恢复完成，清理状态
+            self._recovery_target_x = None
+            self._recovery_target_y = None
+            self._recovery_target_w = None
+            self._recovery_target_h = None
+            logger.debug("恢复插值完成")
+    
+    def _ema(self, current: float, previous: float, alpha: Optional[float] = None) -> float:
+        """
+        指数加权移动平均计算
+        
+        公式: smoothed = alpha * current + (1 - alpha) * previous
+        
+        Args:
+            current: 当前值
+            previous: 上一次平滑值
+            alpha: 平滑系数，None则使用默认值
+        
+        Returns:
+            float: 平滑后的值
+        """
+        if alpha is None:
+            alpha = self._alpha
+        return alpha * current + (1 - alpha) * previous
+    
+    def _lerp(self, a: float, b: float, t: float) -> float:
+        """
+        线性插值
+        
+        Args:
+            a: 起始值
+            b: 目标值
+            t: 插值因子 [0, 1]
+        
+        Returns:
+            float: 插值结果
+        """
+        return a + (b - a) * t
+    
+    def get_smoothed_rect(self) -> Dict[str, any]:
+        """
+        获取平滑后的边界框坐标
+        
+        这是供UI模块调用的主要API接口，返回经过平滑处理的坐标。
+        
+        Returns:
+            Dict: 平滑后的坐标信息：
+                {
+                    'x': float,      # 左上角x坐标
+                    'y': float,      # 左上角y坐标
+                    'w': float,      # 宽度
+                    'h': float,      # 高度
+                    'cx': float,     # 中心点x坐标
+                    'cy': float,     # 中心点y坐标
+                    'valid': bool,   # 坐标是否有效
+                    'confidence': float  # 置信度 (0-1)，基于丢失帧数计算
+                }
+        
+        Example:
+            >>> rect = tracker.get_smoothed_rect()
+            >>> if rect['valid']:
+            ...     draw_anchor(rect['cx'], rect['cy'])
+        """
+        with self._lock:
+            if not self._is_valid or self._smoothed_x is None:
+                return {
+                    'x': 0, 'y': 0, 'w': 0, 'h': 0,
+                    'cx': 0, 'cy': 0,
+                    'valid': False,
+                    'confidence': 0.0
+                }
+            
+            # 计算置信度（基于丢失帧数衰减）
+            if self._missing_count == 0:
+                confidence = 1.0
+            else:
+                # 线性衰减
+                confidence = max(0.0, 1.0 - self._missing_count / self._max_missing_frames)
+            
+            # 计算中心点
+            cx = self._smoothed_x + self._smoothed_w / 2
+            cy = self._smoothed_y + self._smoothed_h / 2
+            
+            return {
+                'x': round(self._smoothed_x, 1),
+                'y': round(self._smoothed_y, 1),
+                'w': round(self._smoothed_w, 1),
+                'h': round(self._smoothed_h, 1),
+                'cx': round(cx, 1),
+                'cy': round(cy, 1),
+                'valid': True,
+                'confidence': round(confidence, 2)
+            }
+    
+    def get_center(self) -> tuple:
+        """
+        获取平滑后的边界框中心点
+        
+        便捷方法，用于获取注意力锚点位置。
+        
+        Returns:
+            tuple: (cx, cy, valid) 中心点坐标和有效性标记
+        
+        Example:
+            >>> cx, cy, valid = tracker.get_center()
+            >>> if valid:
+            ...     place_anchor(cx, cy)
+        """
+        rect = self.get_smoothed_rect()
+        return (rect['cx'], rect['cy'], rect['valid'])
+    
+    def set_alpha(self, alpha: float) -> None:
+        """
+        动态调整平滑系数
+        
+        允许在运行时调整平滑强度，无需重新创建追踪器。
+        
+        Args:
+            alpha: 新的平滑系数，范围 (0, 1]
+        
+        Raises:
+            ValueError: 当 alpha 不在有效范围内时抛出
+        """
+        if not (0 < alpha <= 1):
+            raise ValueError(f"alpha 必须在 (0, 1] 范围内，当前值: {alpha}")
+        
+        with self._lock:
+            old_alpha = self._alpha
+            self._alpha = alpha
+            logger.info(f"平滑系数调整: {old_alpha} -> {alpha}")
+    
+    def reset(self) -> None:
+        """
+        重置追踪状态
+        
+        清除所有追踪数据，恢复到初始状态。
+        适用于场景切换或目标丢失后重新开始追踪。
+        """
+        with self._lock:
+            self._smoothed_x = None
+            self._smoothed_y = None
+            self._smoothed_w = None
+            self._smoothed_h = None
+            self._velocity_x = 0.0
+            self._velocity_y = 0.0
+            self._last_raw_x = None
+            self._last_raw_y = None
+            self._missing_count = 0
+            self._recovery_count = 0
+            self._recovery_target_x = None
+            self._recovery_target_y = None
+            self._recovery_target_w = None
+            self._recovery_target_h = None
+            self._is_tracking = False
+            self._is_valid = False
+            
+            logger.info("SmoothTracker 已重置")
+    
+    def get_stats(self) -> Dict[str, any]:
+        """
+        获取追踪器统计信息
+        
+        用于调试和性能分析。
+        
+        Returns:
+            Dict: 统计信息：
+                {
+                    'alpha': float,          # 当前平滑系数
+                    'total_frames': int,     # 总处理帧数
+                    'missing_frames': int,   # 丢失帧数
+                    'missing_rate': float,   # 丢失率
+                    'is_tracking': bool,     # 是否在追踪中
+                    'is_valid': bool,        # 当前坐标是否有效
+                    'current_missing': int,  # 当前连续丢失帧数
+                    'velocity': tuple        # 当前速度估计 (vx, vy)
+                }
+        """
+        with self._lock:
+            missing_rate = (
+                self._missing_frames / self._total_frames
+                if self._total_frames > 0 else 0.0
+            )
+            
+            return {
+                'alpha': self._alpha,
+                'total_frames': self._total_frames,
+                'missing_frames': self._missing_frames,
+                'missing_rate': round(missing_rate, 3),
+                'is_tracking': self._is_tracking,
+                'is_valid': self._is_valid,
+                'current_missing': self._missing_count,
+                'velocity': (round(self._velocity_x, 2), round(self._velocity_y, 2))
+            }
+    
+    @property
+    def is_tracking(self) -> bool:
+        """是否正在追踪目标"""
+        with self._lock:
+            return self._is_tracking
+    
+    @property
+    def is_valid(self) -> bool:
+        """当前坐标是否有效"""
+        with self._lock:
+            return self._is_valid
+    
+    @property
+    def alpha(self) -> float:
+        """当前平滑系数"""
+        with self._lock:
+            return self._alpha
+
+
+# ============================================================================
 # 模拟 Observer（用于无摄像头环境测试）
 # ============================================================================
 class MockEmotionObserver:
