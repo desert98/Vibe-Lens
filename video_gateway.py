@@ -213,13 +213,26 @@ class VideoProcessor:
             from deepface import DeepFace
             self._deepface = DeepFace
             self._deepface_loaded = True
-            logger.info("DeepFace 模块加载成功")
+            logger.info("✅ DeepFace 模块加载成功")
+            
+            # 测试一下是否能正常运行
+            import numpy as np
+            test_img = np.zeros((100, 100, 3), dtype=np.uint8)
+            try:
+                DeepFace.analyze(test_img, actions=['emotion'], enforce_detection=False, silent=True)
+                logger.info("✅ DeepFace 功能测试通过")
+            except Exception as test_e:
+                logger.warning(f"⚠️ DeepFace 功能测试异常 (可能正常): {test_e}")
+            
             return True
         except ImportError as e:
-            logger.error(f"DeepFace 模块导入失败: {e}")
+            logger.error(f"❌ DeepFace 模块导入失败: {e}")
+            logger.error("请确保已安装: pip install deepface tf-keras")
             return False
         except Exception as e:
-            logger.error(f"DeepFace 模块加载异常: {e}")
+            logger.error(f"❌ DeepFace 模块加载异常: {e}")
+            import traceback
+            logger.error(traceback.format_exc())
             return False
     
     def load_video(self, file_input: Any) -> bool:
@@ -665,6 +678,7 @@ class VideoProcessor:
         """
         logger.info("情绪分析线程已启动")
         analysis_interval = self._analysis_interval_ms / 1000.0
+        analysis_count = 0
         
         while not self._stop_event.is_set():
             loop_start = time.time()
@@ -679,6 +693,10 @@ class VideoProcessor:
             
             if frame_to_analyze is not None:
                 self._analyze_frame(frame_to_analyze, current_index)
+                analysis_count += 1
+                # 每 10 次分析记录一次状态
+                if analysis_count % 10 == 0:
+                    logger.info(f"已分析 {analysis_count} 帧，当前情绪: {self.get_current_state()}")
             
             # 检查视频是否完成
             with self._finished_lock:
@@ -691,7 +709,7 @@ class VideoProcessor:
             if sleep_time > 0:
                 self._stop_event.wait(sleep_time)
         
-        logger.info("情绪分析线程已停止")
+        logger.info(f"情绪分析线程已停止，共分析 {analysis_count} 帧")
     
     def _analyze_frame(self, frame, frame_index: int) -> None:
         """
@@ -794,7 +812,9 @@ class VideoProcessor:
                 self._update_buffer(dominant_emotion, confidence)
                 
         except Exception as e:
-            logger.debug(f"情绪分析过程中发生异常: {e}")
+            logger.warning(f"情绪分析过程中发生异常: {e}")
+            import traceback
+            logger.debug(traceback.format_exc())
     
     def _update_social_target_state(
         self,
@@ -815,14 +835,13 @@ class VideoProcessor:
             )
     
     def _update_buffer(self, emotion: str, confidence: float) -> None:
-        """更新情绪平滑缓冲区"""
+        """更新情绪平滑缓冲区，视频模式直接更新状态"""
         with self._buffer_lock:
             self._emotion_buffer.append((emotion, confidence))
             
-            if len(self._emotion_buffer) == self._buffer_size:
-                emotions = [item[0] for item in self._emotion_buffer]
-                if len(set(emotions)) == 1:
-                    self._update_state(emotions[0])
+            # 视频模式：直接更新状态（快速响应）
+            # 而不是等待连续 N 次相同情绪
+            self._update_state(emotion)
     
     def _update_state(self, new_state: str) -> None:
         """更新当前情绪状态"""
