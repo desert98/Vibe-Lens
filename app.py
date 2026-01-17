@@ -625,21 +625,42 @@ def create_video_processor(uploaded_file) -> Optional[VideoProcessor]:
     Returns:
         Optional[VideoProcessor]: 初始化成功的处理器，失败返回 None
     """
+    import logging
+    logger = logging.getLogger(__name__)
+    
     # 清理旧的处理器
     if 'video_processor' in st.session_state and st.session_state.video_processor:
-        st.session_state.video_processor.stop()
+        try:
+            st.session_state.video_processor.stop()
+        except Exception as e:
+            logger.warning(f"停止旧处理器失败: {e}")
     
-    processor = VideoProcessor(
-        analysis_interval_ms=500,
-        confidence_threshold=0.6,
-        playback_speed=1.0
-    )
-    
-    if processor.load_video(uploaded_file):
-        st.session_state.video_processor = processor
-        return processor
-    
-    return None
+    try:
+        processor = VideoProcessor(
+            analysis_interval_ms=500,
+            confidence_threshold=0.6,
+            playback_speed=1.0
+        )
+        
+        logger.info(f"正在加载视频: {uploaded_file.name}, 大小: {uploaded_file.size / 1024 / 1024:.2f} MB")
+        
+        if processor.load_video(uploaded_file):
+            st.session_state.video_processor = processor
+            st.session_state.video_load_error = None
+            return processor
+        else:
+            error_msg = "视频加载失败，请检查文件格式是否支持"
+            st.session_state.video_load_error = error_msg
+            logger.error(error_msg)
+            return None
+            
+    except Exception as e:
+        error_msg = f"视频处理器初始化失败: {str(e)}"
+        st.session_state.video_load_error = error_msg
+        logger.error(error_msg)
+        import traceback
+        logger.error(traceback.format_exc())
+        return None
 
 
 def get_video_frame(processor: VideoProcessor) -> Optional[np.ndarray]:
@@ -906,9 +927,20 @@ def main():
                     with st.spinner("正在加载视频..."):
                         video_processor = create_video_processor(uploaded_file)
                         if video_processor:
-                            st.success(f"视频加载成功: {uploaded_file.name}")
+                            info = video_processor.get_video_info()
+                            st.success(f"✅ 视频加载成功: {uploaded_file.name}")
+                            st.caption(f"分辨率: {info['width']}x{info['height']} | 时长: {info['duration_seconds']:.1f}s")
                         else:
-                            st.error("视频加载失败，请检查文件格式")
+                            # 显示详细错误信息
+                            error_msg = st.session_state.get('video_load_error', '未知错误')
+                            st.error(f"❌ 视频加载失败")
+                            st.warning(f"错误详情: {error_msg}")
+                            st.info("""
+                            **可能的解决方案:**
+                            1. 尝试使用 MP4 (H.264) 格式
+                            2. 确保视频文件未损坏
+                            3. 视频分辨率不要超过 1080p
+                            """)
                 else:
                     video_processor = get_video_processor()
                 

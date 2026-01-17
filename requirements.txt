@@ -2,9 +2,11 @@
 # 安装方式: pip install -r requirements.txt
 
 # 后端依赖 (Observer 模块)
-opencv-python>=4.8.0
+# 云端环境使用 headless 版本，本地环境可使用普通版本
+opencv-python-headless>=4.8.0
 deepface>=0.0.79
 numpy>=1.24.0
+tf-keras  # DeepFace 依赖
 
 # 翻译器模块无额外依赖（使用标准库）
 

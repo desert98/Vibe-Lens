@@ -283,34 +283,89 @@ class VideoProcessor:
         """
         验证并打开视频文件
         
+        尝试多种后端打开视频，适配不同环境。
+        
         Returns:
             bool: 成功返回 True
         """
-        if not self._video_path or not os.path.exists(self._video_path):
-            logger.error("视频文件不存在")
+        if not self._video_path:
+            logger.error("视频路径为空")
+            return False
+        
+        if not os.path.exists(self._video_path):
+            logger.error(f"视频文件不存在: {self._video_path}")
+            return False
+        
+        # 检查文件大小
+        file_size = os.path.getsize(self._video_path)
+        logger.info(f"视频文件大小: {file_size / 1024 / 1024:.2f} MB")
+        
+        if file_size == 0:
+            logger.error("视频文件为空")
             return False
         
         try:
-            # 尝试打开视频
-            self._capture = cv2.VideoCapture(self._video_path)
+            # 尝试多种后端打开视频（适配不同环境）
+            backends = [
+                (cv2.CAP_FFMPEG, "FFMPEG"),
+                (cv2.CAP_ANY, "AUTO"),
+            ]
             
-            if not self._capture.isOpened():
-                logger.error("无法打开视频文件，可能格式不支持或文件已损坏")
+            for backend, backend_name in backends:
+                logger.info(f"尝试使用 {backend_name} 后端打开视频...")
+                self._capture = cv2.VideoCapture(self._video_path, backend)
+                
+                if self._capture.isOpened():
+                    logger.info(f"使用 {backend_name} 后端成功打开视频")
+                    break
+                else:
+                    logger.warning(f"{backend_name} 后端打开失败")
+                    if self._capture:
+                        self._capture.release()
+                        self._capture = None
+            
+            if self._capture is None or not self._capture.isOpened():
+                logger.error("所有后端均无法打开视频文件，可能格式不支持或缺少编解码器")
                 return False
             
             # 获取视频属性
             self._video_fps = self._capture.get(cv2.CAP_PROP_FPS)
-            if self._video_fps <= 0:
-                self._video_fps = 30.0  # 默认值
+            if self._video_fps <= 0 or self._video_fps > 120:
+                logger.warning(f"FPS 异常 ({self._video_fps})，使用默认值 30")
+                self._video_fps = 30.0
             
             self._total_frames = int(self._capture.get(cv2.CAP_PROP_FRAME_COUNT))
             width = int(self._capture.get(cv2.CAP_PROP_FRAME_WIDTH))
             height = int(self._capture.get(cv2.CAP_PROP_FRAME_HEIGHT))
             
+            logger.info(f"视频属性 - 分辨率: {width}x{height}, FPS: {self._video_fps}, 总帧数: {self._total_frames}")
+            
+            if self._total_frames <= 0:
+                logger.warning("无法获取总帧数，尝试通过读取计算...")
+                # 尝试通过读取帧来估算总帧数
+                count = 0
+                while True:
+                    ret, _ = self._capture.read()
+                    if not ret:
+                        break
+                    count += 1
+                    if count > 10000:  # 防止无限循环
+                        break
+                self._total_frames = count
+                self._capture.set(cv2.CAP_PROP_POS_FRAMES, 0)
+                logger.info(f"通过读取计算得到总帧数: {self._total_frames}")
+            
+            if self._total_frames <= 0:
+                logger.error("视频帧数为 0，文件可能已损坏")
+                self._capture.release()
+                self._capture = None
+                return False
+            
             self._video_duration_ms = (self._total_frames / self._video_fps) * 1000
             self._frame_center = (width // 2, height // 2)
             
             # 读取第一帧验证
+            self._capture.set(cv2.CAP_PROP_POS_FRAMES, 0)
             ret, frame = self._capture.read()
             if not ret or frame is None:
                 logger.error("无法读取视频帧，文件可能已损坏")
@@ -329,6 +384,8 @@ class VideoProcessor:
             
         except Exception as e:
             logger.error(f"视频验证失败: {e}")
+            import traceback
+            logger.error(traceback.format_exc())
             if self._capture:
                 self._capture.release()
                 self._capture = None
