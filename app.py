@@ -887,7 +887,11 @@ def main():
                     col1, col2, col3 = st.columns(3)
                     with col1:
                         if st.button("▶️ 播放", key="play_btn", disabled=video_processor.is_running):
-                            video_processor.start()
+                            # 再次检查状态，防止 Streamlit rerun 延迟导致重复启动
+                            if not video_processor.is_running:
+                                video_processor.start()
+                            else:
+                                st.toast("视频已在播放中")
                     with col2:
                         if st.button("⏸️ 暂停", key="pause_btn"):
                             if video_processor.is_paused():
