@@ -58,6 +58,12 @@ logging.basicConfig(
 logger = logging.getLogger("EmotionObserver")
 
 
+# 全局摄像头锁 - 防止多个实例同时打开摄像头
+import threading
+_camera_lock = threading.Lock()
+_camera_in_use = False
+
+
 class EmotionObserver:
     """
     社交对象情绪观察器类 - 实时面部情绪检测与分析
@@ -197,6 +203,15 @@ class EmotionObserver:
         Returns:
             bool: 初始化成功返回 True，失败返回 False
         """
+        global _camera_in_use
+        
+        # 检查摄像头是否已被其他实例占用
+        with _camera_lock:
+            if _camera_in_use:
+                logger.error("摄像头已被其他实例占用，请勿打开多个标签页")
+                return False
+            _camera_in_use = True
+        
         try:
             logger.info(f"正在初始化摄像头 (ID: {self._camera_id})...")
             # 使用 DirectShow 后端 (Windows)，比默认的 MSMF 更稳定
@@ -209,6 +224,8 @@ class EmotionObserver:
             
             if not self._capture.isOpened():
                 logger.error(f"无法打开摄像头 (ID: {self._camera_id})")
+                with _camera_lock:
+                    _camera_in_use = False
                 return False
             
             # 设置摄像头参数
@@ -228,10 +245,14 @@ class EmotionObserver:
             
         except Exception as e:
             logger.error(f"摄像头初始化异常: {e}")
+            with _camera_lock:
+                _camera_in_use = False
             return False
     
     def _release_camera(self) -> None:
         """释放摄像头资源"""
+        global _camera_in_use
+        
         if self._capture is not None:
             try:
                 self._capture.release()
@@ -240,6 +261,9 @@ class EmotionObserver:
                 logger.warning(f"摄像头释放时发生异常: {e}")
             finally:
                 self._capture = None
+                # 释放全局摄像头锁
+                with _camera_lock:
+                    _camera_in_use = False
     
     def _capture_loop(self) -> None:
         """

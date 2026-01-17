@@ -202,6 +202,28 @@ STATIC_CSS = """
         filter: drop-shadow(0 15px 40px rgba(0,0,0,0.3));
         margin: 0;
         padding: 0;
+        /* 情绪切换渐变动画 */
+        transition: transform 0.5s ease-out, opacity 0.3s ease-in-out;
+    }
+    
+    /* Emoji 切换时的淡入效果 */
+    .giant-emoji.emotion-transition {
+        animation: emoji-fade-in 0.5s ease-out;
+    }
+    
+    @keyframes emoji-fade-in {
+        0% { 
+            opacity: 0.3; 
+            transform: scale(0.85) translateY(10px); 
+        }
+        50% {
+            opacity: 0.8;
+            transform: scale(1.05);
+        }
+        100% { 
+            opacity: 1; 
+            transform: scale(1) translateY(0); 
+        }
     }
     
     /* ===== 呼吸缩放动画 ===== */
@@ -217,6 +239,24 @@ STATIC_CSS = """
         margin-top: 1rem;
         text-shadow: 2px 2px 8px rgba(0,0,0,0.3);
         letter-spacing: 0.1em;
+        /* 情绪切换渐变 */
+        transition: color 0.5s ease, transform 0.3s ease;
+    }
+    
+    /* 情绪标签切换动画 */
+    .emotion-label.label-transition {
+        animation: label-slide-in 0.4s ease-out;
+    }
+    
+    @keyframes label-slide-in {
+        0% { 
+            opacity: 0; 
+            transform: translateY(15px); 
+        }
+        100% { 
+            opacity: 1; 
+            transform: translateY(0); 
+        }
     }
     
     /* ===== 社交安全等级指示器 ===== */
@@ -231,6 +271,98 @@ STATIC_CSS = """
         letter-spacing: 0.15em;
         text-transform: uppercase;
         border: 2px solid rgba(255,255,255,0.3);
+        /* 区域切换渐变 */
+        transition: background 0.5s ease, border-color 0.5s ease, transform 0.3s ease;
+    }
+    
+    /* 区域指示器切换动画 */
+    .zone-indicator.zone-transition {
+        animation: zone-pulse 0.6s ease-out;
+    }
+    
+    @keyframes zone-pulse {
+        0% { 
+            transform: scale(0.95); 
+            opacity: 0.7; 
+        }
+        50% {
+            transform: scale(1.05);
+            opacity: 1;
+        }
+        100% { 
+            transform: scale(1); 
+            opacity: 1;
+        }
+    }
+    
+    /* ===== 智脑计算状态指示器 ===== */
+    .ai-computing-indicator {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 12px;
+        padding: 12px 24px;
+        background: linear-gradient(135deg, rgba(33,150,243,0.3) 0%, rgba(156,39,176,0.3) 100%);
+        border-radius: 30px;
+        margin: 1rem auto;
+        max-width: 300px;
+        border: 2px solid rgba(255,255,255,0.4);
+        backdrop-filter: blur(8px);
+        animation: ai-glow 1.5s ease-in-out infinite;
+    }
+    
+    .ai-computing-indicator .ai-icon {
+        font-size: 1.5rem;
+        animation: ai-spin 2s linear infinite;
+    }
+    
+    .ai-computing-indicator .ai-text {
+        font-size: 1rem;
+        font-weight: 600;
+        color: #fff;
+        text-shadow: 0 2px 4px rgba(0,0,0,0.3);
+    }
+    
+    .ai-computing-dots {
+        display: inline-flex;
+        gap: 3px;
+    }
+    
+    .ai-computing-dots span {
+        width: 6px;
+        height: 6px;
+        background: #fff;
+        border-radius: 50%;
+        animation: ai-dot-bounce 1.4s ease-in-out infinite;
+    }
+    
+    .ai-computing-dots span:nth-child(1) { animation-delay: 0s; }
+    .ai-computing-dots span:nth-child(2) { animation-delay: 0.2s; }
+    .ai-computing-dots span:nth-child(3) { animation-delay: 0.4s; }
+    
+    @keyframes ai-glow {
+        0%, 100% { 
+            box-shadow: 0 0 20px rgba(33,150,243,0.4), 0 0 40px rgba(156,39,176,0.2); 
+        }
+        50% { 
+            box-shadow: 0 0 30px rgba(33,150,243,0.6), 0 0 60px rgba(156,39,176,0.4); 
+        }
+    }
+    
+    @keyframes ai-spin {
+        0% { transform: rotate(0deg); }
+        100% { transform: rotate(360deg); }
+    }
+    
+    @keyframes ai-dot-bounce {
+        0%, 80%, 100% { 
+            transform: scale(0.6); 
+            opacity: 0.5; 
+        }
+        40% { 
+            transform: scale(1); 
+            opacity: 1; 
+        }
     }
     
     /* ===== 持续时间进度条 ===== */
@@ -266,17 +398,21 @@ STATIC_CSS = """
         background: linear-gradient(135deg, #FFFFFF 0%, #F5F5F5 100%);
         border-radius: 24px;
         padding: 25px 35px;
-        margin: 2rem auto;
+        margin: 1.5rem auto 0;
         max-width: 480px;
-        box-shadow: 0 10px 40px rgba(0,0,0,0.2);
+        box-shadow: 0 10px 40px rgba(0,0,0,0.3);
         font-size: 1.3rem;
         color: #333;
         line-height: 1.7;
         animation: bubble-pop 0.4s ease-out;
+        z-index: 100;
+        /* 确保气泡在视口内可见 */
+        margin-top: 1.5rem;
+        margin-bottom: 1rem;
     }
     
     .speech-bubble::before {
-        content: "💬";
+        content: "💡";
         position: absolute;
         top: -20px;
         left: 25px;
@@ -425,6 +561,11 @@ def get_dynamic_css(social_signal: str) -> str:
 # ============================================================================
 # 单例 Translator 管理
 # ============================================================================
+# 全局锁，防止并发创建
+import threading
+_translator_lock = threading.Lock()
+
+
 def get_translator() -> VibeTranslator:
     """
     获取单例 VibeTranslator 实例
@@ -435,15 +576,17 @@ def get_translator() -> VibeTranslator:
     Returns:
         VibeTranslator: 已启动的翻译器实例
     """
-    if 'translator' not in st.session_state:
-        translator = VibeTranslator()
-        if translator.start():
-            st.session_state.translator = translator
-            st.session_state.translator_started = True
-        else:
-            st.session_state.translator = translator
-            st.session_state.translator_started = False
-    return st.session_state.translator
+    with _translator_lock:
+        # 修复：检查 key 存在且值不为 None，并使用锁防止并发创建
+        if 'translator' not in st.session_state or st.session_state.translator is None:
+            translator = VibeTranslator()
+            if translator.start():
+                st.session_state.translator = translator
+                st.session_state.translator_started = True
+            else:
+                st.session_state.translator = translator
+                st.session_state.translator_started = False
+        return st.session_state.translator
 
 
 def is_translator_running() -> bool:
@@ -947,11 +1090,20 @@ def main():
         
         is_video_mode = (input_mode == "上传视频分析")
         
-        # 切换到视频模式时，停止实时模式的摄像头捕获
-        # 检查 session_state 中是否存在 translator（无论是否标记为运行中）
+        # 模式切换时的资源清理
         if is_video_mode:
+            # 切换到视频模式时，停止实时模式的摄像头捕获
             if 'translator' in st.session_state and st.session_state.translator:
                 stop_translator()
+        else:
+            # 切换到实时模式时，停止视频处理器释放资源
+            if 'video_processor' in st.session_state and st.session_state.video_processor:
+                try:
+                    st.session_state.video_processor.stop()
+                    st.session_state.video_processor = None
+                    st.session_state.current_video_name = None  # 清除视频名称缓存
+                except Exception:
+                    pass
         
         # 视频模式下的文件上传
         uploaded_file = None
@@ -1115,6 +1267,14 @@ def main():
     
     # 主内容占位符
     main_placeholder = st.empty()
+    
+    # Streamlit 原生组件占位符（代替自定义 HTML 进度条）
+    progress_col1, progress_col2, progress_col3 = st.columns([1, 2, 1])
+    with progress_col2:
+        duration_progress_bar = st.empty()
+        duration_text_display = st.empty()
+        ai_status_display = st.empty()
+        advice_display = st.empty()
     
     # ===================== 主循环 - 数据轮询与 UI 更新 =====================
     # 初始化 ScenarioHub（场景识别）- 仅实时模式
@@ -1465,46 +1625,84 @@ def main():
         max_duration = 30
         progress_percent = min(current_duration / max_duration * 100, 100)
         
+        # 检测情绪切换，触发渐变动画
+        last_emotion = st.session_state.get('last_displayed_emotion', None)
+        emotion_changed = (last_emotion != current_emotion and last_emotion is not None)
+        st.session_state.last_displayed_emotion = current_emotion
+        
+        # 动画类名（情绪切换时添加）
+        emoji_class = "giant-emoji emotion-transition" if emotion_changed else "giant-emoji"
+        label_class = "emotion-label label-transition" if emotion_changed else "emotion-label"
+        zone_class = "zone-indicator zone-transition" if emotion_changed else "zone-indicator"
+        
         # 构建主区域 HTML - 使用 AI 建议替代静态建议
         bubble_html = ""
-        if is_alert and not is_video_mode and translator:
-            # 获取带场景感知的 Advisor（仅实时模式）
-            advisor = get_advisor(translator, scenario_hub)
-            
-            # 关联注意力锚定引擎（启用阻塞机制）
-            if anchor_engine:
-                advisor.set_anchor_engine(anchor_engine)
-            
-            ai_advice = advisor.get_latest_advice()
-            
-            # 初始化语音播报器并同步静音状态
-            broadcaster = get_voice_broadcaster(advisor)
-            broadcaster.set_muted(st.session_state.get('voice_muted', False))
-            
-            if ai_advice is None or ai_advice == "":
-                # 正在生成中或等待生成
-                bubble_html = '<div class="speech-bubble">💭 正在思考...</div>'
-            else:
-                # 显示 AI 生成的建议
-                bubble_html = f'<div class="speech-bubble">💡 {ai_advice}</div>'
-        elif is_alert and is_video_mode:
-            # 视频模式下显示静态建议
-            suggestion = get_social_suggestion(current_emotion)
-            bubble_html = f'<div class="speech-bubble">💡 {suggestion}</div>'
+        is_ai_computing = False  # 智脑计算状态标志
+        ai_advice_text = ""  # AI 建议文本
         
-        main_html = f"""
-        <div class="main-container">
-            <div class="zone-indicator">{zone_config["zone_label"]}</div>
-            <div class="giant-emoji">{config["emoji"]}</div>
-            <div class="emotion-label">{config["label"]}</div>
-            <div class="duration-bar-container">
-                <div class="duration-bar-fill" style="width: {progress_percent}%;"></div>
-            </div>
-            <div class="duration-text">已持续 {current_duration} 秒</div>
-            {bubble_html}
-        </div>
-        """
+        if not is_video_mode and translator:
+            # 实时模式 - 使用 AI Advisor
+            if is_alert:
+                # 获取带场景感知的 Advisor（仅实时模式）
+                advisor = get_advisor(translator, scenario_hub)
+                
+                # 关联注意力锚定引擎（启用阻塞机制）
+                if anchor_engine:
+                    advisor.set_anchor_engine(anchor_engine)
+                
+                ai_advice = advisor.get_latest_advice()
+                
+                # 初始化语音播报器并同步静音状态
+                broadcaster = get_voice_broadcaster(advisor)
+                broadcaster.set_muted(st.session_state.get('voice_muted', False))
+                
+                if ai_advice is None or ai_advice == "":
+                    # 正在生成中 - 设置智脑计算状态
+                    is_ai_computing = True
+                else:
+                    # 有 AI 建议
+                    ai_advice_text = ai_advice
+            else:
+                # 非警报状态，显示基础建议
+                ai_advice_text = get_social_suggestion(current_emotion)
+        elif is_video_mode:
+            # 视频模式下显示静态建议
+            ai_advice_text = get_social_suggestion(current_emotion)
+        
+        # 构建主区域 HTML - 包含 AI 建议
+        main_html_parts = [
+            '<div class="main-container">',
+            f'<div class="{zone_class}">{zone_config["zone_label"]}</div>',
+            f'<div class="{emoji_class}">{config["emoji"]}</div>',
+            f'<div class="{label_class}">{config["label"]}</div>',
+        ]
+        
+        # 将 AI 建议集成到主区域 HTML 中（放在标签下方，确保可见）
+        if is_ai_computing:
+            main_html_parts.append('<div class="ai-computing-indicator">')
+            main_html_parts.append('<span class="ai-icon">🧠</span>')
+            main_html_parts.append('<span class="ai-text">智脑解析中')
+            main_html_parts.append('<span class="ai-computing-dots">')
+            main_html_parts.append('<span></span><span></span><span></span>')
+            main_html_parts.append('</span></span></div>')
+        elif ai_advice_text:
+            main_html_parts.append(f'<div class="speech-bubble">{ai_advice_text}</div>')
+        
+        main_html_parts.append('</div>')
+        
+        # 合并为完整 HTML
+        main_html = ''.join(main_html_parts)
         main_placeholder.markdown(main_html, unsafe_allow_html=True)
+        
+        # ----- 6.1 使用 Streamlit 原生组件显示进度和状态 -----
+        # 显示持续时间进度条
+        progress_value = progress_percent / 100.0
+        duration_progress_bar.progress(progress_value)
+        duration_text_display.caption(f"已持续 {current_duration} 秒 / {max_duration} 秒")
+        
+        # AI 状态和建议已集成到主区域 HTML 中，清空原生组件占位符
+        ai_status_display.empty()
+        advice_display.empty()
         
         # ----- 7. 处理 TTS 按钮点击 -----
         if tts_clicked:

@@ -12,9 +12,10 @@
 ### 核心特性
 - **状态压缩**：每秒采样，仅记录状态变化
 - **历史追踪**：维护最近 10 条状态变化记录
-- **语义简报**：生成"对方情绪轨迹"格式的摘要
+- **语义简报**：生成“对方情绪轨迹”格式的摘要
 - **社交信号分类**：自动将情绪转化为安全等级
 - **预警触发**：自动检测社交危险信号
+- **Advisor 触发机制** 🆕：基于情绪切换和持续时间的回调触发
 
 ---
 
@@ -219,6 +220,88 @@ def get_history(self) -> List[Dict]
 
 ---
 
+### register_advisor_callback() 方法 🆕
+
+```python
+def register_advisor_callback(self, callback: callable) -> None
+```
+
+注册 Advisor 触发回调函数，在情绪变化或持续时间达到触发点时被调用。
+
+#### 参数
+
+| 参数 | 类型 | 说明 |
+|------|------|------|
+| `callback` | callable | 回调函数，签名为 `(emotion: str, duration: int, scenario: str) -> None` |
+
+#### 触发条件
+
+1. **情绪切换时**：从 A 情绪变为 B 情绪，`duration=0`
+2. **持续时间触发**：同一情绪稳定持续达到 5s/15s/30s
+
+#### 使用示例
+
+```python
+def my_advisor_handler(emotion: str, duration: int, scenario: str):
+    print(f"情绪: {emotion}, 持续: {duration}秒, 场景: {scenario}")
+    # 调用 AI API 生成建议...
+
+translator.register_advisor_callback(my_advisor_handler)
+```
+
+---
+
+### unregister_advisor_callback() 方法 🆕
+
+```python
+def unregister_advisor_callback(self, callback: callable) -> bool
+```
+
+取消注册 Advisor 触发回调函数。
+
+#### 返回值
+- `True`: 取消成功
+- `False`: 未找到该回调
+
+---
+
+### set_scenario() 方法 🆕
+
+```python
+def set_scenario(self, scenario: str) -> None
+```
+
+设置当前场景上下文，将被传递给 Advisor 回调。
+
+#### 参数
+
+| 参数 | 类型 | 说明 |
+|------|------|------|
+| `scenario` | str | 场景标识符，如 'Classroom', 'Hospital', 'General' 等 |
+
+---
+
+### get_current_emotion_info() 方法 🆕
+
+```python
+def get_current_emotion_info(self) -> dict
+```
+
+获取当前情绪的详细信息，包含情绪类型、持续时间、场景和社交信号。
+
+#### 返回值
+
+```python
+{
+    "emotion": "happy",     # 当前情绪
+    "duration": 12,         # 持续时间（秒）
+    "scenario": "Classroom",# 场景上下文
+    "signal": "positive"    # 社交信号
+}
+```
+
+---
+
 ## 数据结构说明
 
 ### 社交信号分类系统 🆕
@@ -368,7 +451,7 @@ class App:
         return cls._translator
 ```
 
-### 3. 外部模块接口速查
+### 外部模块接口速查
 
 | 需求 | 接口 | 返回类型 |
 |------|------|----------|
@@ -376,6 +459,9 @@ class App:
 | 获取社交信号 | `get_social_signal()` | str |
 | 查询预警状态 | `is_alert_active` | bool |
 | 获取详细历史 | `get_history()` | List[Dict] |
+| 获取当前情绪详情 🆕 | `get_current_emotion_info()` | dict |
+| 注册 Advisor 回调 🆕 | `register_advisor_callback()` | None |
+| 设置场景上下文 🆕 | `set_scenario()` | None |
 
 ---
 
@@ -392,6 +478,8 @@ class App:
 | `DANGER_SIGNALS` | {angry, fear, disgust} | 危险信号集合 |
 | `WARNING_SIGNALS` | {sad} | 警示信号集合 |
 | `POSITIVE_SIGNALS` | {happy, surprise} | 积极信号集合 |
+| `ADVISOR_TRIGGER_POINTS` 🆕 | [5, 15, 30] | Advisor 触发时间点（秒） |
+| `EMOTION_SWITCH_COOLDOWN` 🆕 | 0.5 秒 | 情绪切换冷却时间 |
 
 ---
 
@@ -421,6 +509,7 @@ from observer import EmotionObserver
 |------|------|----------|
 | 1.0.0 | 2024-01 | 初始版本发布 |
 | 2.0.0 | 2024-12 | 新增社交信号分类系统、get_social_signal() 方法，更新简报格式 |
+| 3.0.0 | 2026-01 | 新增 Advisor 回调触发机制，支持情绪切换/持续时间触发 |
 
 ---
 

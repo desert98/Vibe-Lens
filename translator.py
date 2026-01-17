@@ -77,6 +77,31 @@ class VibeTranslator:
     # 历史队列最大长度
     HISTORY_MAX_LENGTH = 10
     
+    # ========== 情绪权重与唤醒阈值配置 (高延迟环境优化) ==========
+    # 情绪权重：用于放大非中性情绪的信号强度
+    # 权重越高，该情绪越容易被识别和触发状态切换
+    EMOTION_WEIGHTS = {
+        'angry': 1.5,      # 愤怒：高权重，快速响应
+        'fear': 1.4,       # 恐惧：较高权重
+        'disgust': 1.3,    # 厌恶：较高权重
+        'sad': 1.2,        # 悲伤：中等权重
+        'happy': 1.2,      # 开心：中等权重
+        'surprise': 1.3,   # 惊讶：较高权重（短暂情绪需快速捕捉）
+        'neutral': 1.0     # 中性：基准权重
+    }
+    
+    # 非中性情绪唤醒阈值（秒）：低于此值不触发状态切换
+    # 设置较低值以提高响应灵敏度
+    NON_NEUTRAL_AROUSAL_THRESHOLD = 0.3  # 300ms 即可唤醒非中性情绪
+    
+    # 情绪切换冷却时间（秒）：防止高延迟环境下的抖动切换
+    EMOTION_SWITCH_COOLDOWN = 0.5  # 500ms 冷却时间
+    
+    # ========== Advisor 触发机制配置 ==========
+    # 基于持续时间的触发时间点（秒）
+    # 当情绪稳定持续达到这些时间点时，触发 Advisor 生成新建议
+    ADVISOR_TRIGGER_POINTS = [5, 15, 30]  # 5秒、15秒、30秒
+    
     def __init__(
         self,
         observer: Optional[EmotionObserver] = None,
@@ -121,6 +146,23 @@ class VibeTranslator:
         self._polling_thread: Optional[threading.Thread] = None
         self._stop_event = threading.Event()
         
+        # 情绪切换冷却控制 (Cooldown)
+        self._last_emotion_switch_time: Optional[float] = None  # 上次情绪切换时间
+        self._pending_emotion: Optional[str] = None  # 待切换的情绪（冷却期间缓存）
+        self._cooldown_lock = threading.Lock()
+        
+        # ========== Advisor 触发机制 ==========
+        # 回调函数列表：签名为 callback(emotion: str, duration: int, scenario: str)
+        self._advisor_callbacks: List[callable] = []
+        self._callback_lock = threading.Lock()
+        
+        # 已触发的时间点记录（防止重复触发）
+        self._triggered_time_points: set = set()
+        
+        # 场景上下文缓存
+        self._current_scenario: str = "General"
+        self._scenario_lock = threading.Lock()
+        
         logger.info("VibeTranslator 初始化完成")
     
     def start(self) -> bool:
@@ -158,6 +200,12 @@ class VibeTranslator:
             self._alert_active = False
         with self._signal_lock:
             self._current_signal = "neutral"
+        with self._cooldown_lock:
+            self._last_emotion_switch_time = None
+            self._pending_emotion = None
+        
+        # 重置 Advisor 触发状态
+        self._triggered_time_points.clear()
         
         # 启动轮询线程
         self._polling_thread = threading.Thread(
@@ -231,14 +279,19 @@ class VibeTranslator:
         """
         采样并处理当前情绪状态
         
-        核心去重逻辑：
+        核心去重逻辑（含冷却时间机制）：
         - 首次采样：创建新记录
         - 状态未变化：累加当前记录的 duration
-        - 状态变化：先更新上一条记录的最终 duration，再创建新记录
+        - 状态变化：检查冷却时间，通过后切换情绪
+        - 情绪权重：非中性情绪享有更高响应优先级
         """
         current_emotion = self._observer.get_current_state()
         current_time = time.time()
         current_timestamp = datetime.now().strftime("%H:%M:%S")
+        
+        # 应用情绪权重：非中性情绪有更高优先级
+        emotion_weight = self.EMOTION_WEIGHTS.get(current_emotion, 1.0)
+        is_non_neutral = current_emotion != 'neutral'
         
         with self._history_lock:
             if self._last_emotion is None:
@@ -246,25 +299,67 @@ class VibeTranslator:
                 self._create_new_record(current_timestamp, current_emotion)
                 self._last_emotion = current_emotion
                 self._last_change_time = current_time
+                with self._cooldown_lock:
+                    self._last_emotion_switch_time = current_time
                 
             elif current_emotion != self._last_emotion:
-                # 状态发生变化
-                # 1. 更新上一条记录的最终持续时间
-                if len(self._history_queue) > 0:
-                    duration = int(current_time - self._last_change_time)
-                    self._history_queue[-1]["duration"] = duration
+                # 状态发生变化 - 检查冷却时间
+                should_switch = False
                 
-                # 2. 创建新记录
-                self._create_new_record(current_timestamp, current_emotion)
-                self._last_emotion = current_emotion
-                self._last_change_time = current_time
-                logger.info(f"情绪状态变化: -> {current_emotion}")
+                with self._cooldown_lock:
+                    time_since_last_switch = current_time - (self._last_emotion_switch_time or 0)
+                    
+                    # 非中性情绪享有更低的唤醒阈值
+                    if is_non_neutral:
+                        # 非中性情绪：只需达到唤醒阈值即可切换
+                        if time_since_last_switch >= self.NON_NEUTRAL_AROUSAL_THRESHOLD * emotion_weight:
+                            should_switch = True
+                    else:
+                        # 中性情绪：需要完整冷却时间
+                        if time_since_last_switch >= self.EMOTION_SWITCH_COOLDOWN:
+                            should_switch = True
+                    
+                    # 缓存待切换情绪
+                    self._pending_emotion = current_emotion
+                
+                if should_switch:
+                    # 1. 更新上一条记录的最终持续时间
+                    if len(self._history_queue) > 0:
+                        duration = int(current_time - self._last_change_time)
+                        self._history_queue[-1]["duration"] = duration
+                    
+                    # 2. 创建新记录
+                    self._create_new_record(current_timestamp, current_emotion)
+                    old_emotion = self._last_emotion
+                    self._last_emotion = current_emotion
+                    self._last_change_time = current_time
+                    
+                    with self._cooldown_lock:
+                        self._last_emotion_switch_time = current_time
+                        self._pending_emotion = None
+                    
+                    # 重置已触发时间点（情绪切换后重新计时）
+                    self._triggered_time_points.clear()
+                    
+                    logger.info(f"情绪状态变化: {old_emotion} -> {current_emotion} (权重: {emotion_weight:.1f})")
+                    
+                    # 触发 Advisor 回调：情绪切换事件
+                    self._fire_advisor_callback(current_emotion, 0, "emotion_changed")
+                else:
+                    # 冷却期内，继续累加当前情绪的持续时间
+                    if len(self._history_queue) > 0:
+                        duration = int(current_time - self._last_change_time)
+                        self._history_queue[-1]["duration"] = duration
+                    logger.debug(f"情绪切换冷却中: {self._last_emotion} -> {current_emotion} (剩余 {self.EMOTION_SWITCH_COOLDOWN - time_since_last_switch:.2f}s)")
                 
             else:
                 # 状态未变化，累加持续时间
                 if len(self._history_queue) > 0:
                     duration = int(current_time - self._last_change_time)
                     self._history_queue[-1]["duration"] = duration
+                    
+                    # 检查是否达到触发时间点
+                    self._check_duration_triggers(current_emotion, duration)
         
         # 更新预警状态
         self._update_alert_status()
@@ -284,6 +379,127 @@ class VibeTranslator:
         }
         self._history_queue.append(record)
         logger.debug(f"新增记录: {record}")
+    
+    def _check_duration_triggers(self, emotion: str, duration: int) -> None:
+        """
+        检查是否达到触发时间点
+        
+        当情绪稳定持续达到预设时间点（5s/15s/30s）时，触发 Advisor 回调。
+        
+        Args:
+            emotion: 当前情绪
+            duration: 持续时间（秒）
+        """
+        for trigger_point in self.ADVISOR_TRIGGER_POINTS:
+            if duration >= trigger_point and trigger_point not in self._triggered_time_points:
+                # 标记该时间点已触发
+                self._triggered_time_points.add(trigger_point)
+                logger.info(f"情绪持续时间触发: {emotion} 已持续 {trigger_point} 秒")
+                
+                # 触发 Advisor 回调
+                self._fire_advisor_callback(emotion, trigger_point, "duration_threshold")
+    
+    def _fire_advisor_callback(self, emotion: str, duration: int, trigger_type: str) -> None:
+        """
+        触发所有已注册的 Advisor 回调
+        
+        Args:
+            emotion: 当前情绪类型
+            duration: 持续时间（秒）
+            trigger_type: 触发类型 ('emotion_changed' 或 'duration_threshold')
+        """
+        with self._scenario_lock:
+            scenario = self._current_scenario
+        
+        with self._callback_lock:
+            for callback in self._advisor_callbacks:
+                try:
+                    # 异步调用回调，避免阻塞主循环
+                    threading.Thread(
+                        target=callback,
+                        args=(emotion, duration, scenario),
+                        daemon=True
+                    ).start()
+                    logger.debug(f"Advisor 回调已触发: {trigger_type} - {emotion}/{duration}s/{scenario}")
+                except Exception as e:
+                    logger.error(f"Advisor 回调执行失败: {e}")
+    
+    def register_advisor_callback(self, callback: callable) -> None:
+        """
+        注册 Advisor 触发回调函数
+        
+        回调函数将在以下情况被调用：
+        1. 情绪发生切换时（从 A 情绪变为 B 情绪）
+        2. 同一情绪稳定持续达到时间点时（5秒、15秒、30秒）
+        
+        Args:
+            callback: 回调函数，签名为 (emotion: str, duration: int, scenario: str) -> None
+        
+        Example:
+            >>> def my_advisor_handler(emotion, duration, scenario):
+            ...     print(f"情绪: {emotion}, 持续: {duration}秒, 场景: {scenario}")
+            >>> translator.register_advisor_callback(my_advisor_handler)
+        """
+        with self._callback_lock:
+            self._advisor_callbacks.append(callback)
+            logger.info(f"Advisor 回调已注册: {callback.__name__ if hasattr(callback, '__name__') else 'anonymous'}")
+    
+    def unregister_advisor_callback(self, callback: callable) -> bool:
+        """
+        取消注册 Advisor 触发回调函数
+        
+        Args:
+            callback: 要取消的回调函数
+        
+        Returns:
+            bool: 取消成功返回 True，未找到返回 False
+        """
+        with self._callback_lock:
+            if callback in self._advisor_callbacks:
+                self._advisor_callbacks.remove(callback)
+                logger.info("Advisor 回调已取消注册")
+                return True
+            return False
+    
+    def set_scenario(self, scenario: str) -> None:
+        """
+        设置当前场景上下文
+        
+        场景信息将被传递给 Advisor 回调，用于生成场景相关的建议。
+        
+        Args:
+            scenario: 场景标识符（如 'Classroom', 'Hospital', 'General' 等）
+        """
+        with self._scenario_lock:
+            if self._current_scenario != scenario:
+                logger.info(f"场景上下文更新: {self._current_scenario} -> {scenario}")
+                self._current_scenario = scenario
+    
+    def get_current_emotion_info(self) -> dict:
+        """
+        获取当前情绪的详细信息
+        
+        Returns:
+            dict: 包含当前情绪、持续时间、场景上下文的字典
+        """
+        with self._history_lock:
+            if len(self._history_queue) > 0:
+                latest = self._history_queue[-1]
+                emotion = latest.get("emotion", "neutral")
+                duration = latest.get("duration", 0)
+            else:
+                emotion = "neutral"
+                duration = 0
+        
+        with self._scenario_lock:
+            scenario = self._current_scenario
+        
+        return {
+            "emotion": emotion,
+            "duration": duration,
+            "scenario": scenario,
+            "signal": self.get_social_signal()
+        }
     
     def _update_alert_status(self) -> None:
         """

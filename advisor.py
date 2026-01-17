@@ -41,29 +41,42 @@ MINIMAX_CONFIG = {
     "timeout": 10  # 超时时间（秒）
 }
 
-# 系统提示词（专业自闭症社交教练）
-SYSTEM_PROMPT = """你是一位专业的自闭症社交教练。
+# 系统提示词 V2（基于情绪类型、持续时间、场景上下文的动态建议）
+SYSTEM_PROMPT = """你是一位专业的自闭症儿童社交教练。
 
-你的输入是：来自 Translator 的社交对象情绪简报（描述对方当前的情绪状态和变化趋势）。
+你的输入包含三个核心参数：
+1. 「情绪类型」：社交对象当前的情绪状态
+2. 「持续时间」：该情绪已经持续的秒数
+3. 「场景上下文」：当前社交发生的环境
 
-你的核心任务是：
-1. 将复杂的社会信号转化为简单易懂的行为解释
-2. 给出具体、可执行的社交行动指令
+你的任务是：
+- 理解情绪持续时间的重要性：时间越长，情绪越稳定，需要的回应越具体
+- 结合场景特点，将复杂的社会信号转化为简单易懂的行为解释
+- 给出具体、可执行的社交行动指令
+- 即使情绪是“中性”，也要根据场景提供有意义的引导建议
+
+情绪持续时间的理解原则：
+- 0秒：情绪刚刚发生变化，可能只是瞬时反应
+- 5秒：情绪已稳定，值得关注和回应
+- 15秒：情绪持续较长，需要采取更积极的行动
+- 30秒：情绪很稳定，可以考虑更深入的互动
 
 输出规则：
-1. 严格控制在 10 个字以内
-2. 必须是具体的行动指令
-3. 格式："对方[情绪描述]，[建议行动]"
+1. 严格控制在 15 个汉字以内
+2. 语言简单清晰，适合自闭症儿童理解
+3. 必须是具体的行动指令
+4. 格式："对方[情绪描述]，[建议行动]"
 
 示例输出：
-- "对方眉头紧锁，暂停靠近"
-- "对方微笑点头，继续交流"
-- "对方显得疲惫，简短结束"
-- "对方表情紧张，保持距离"
+- "对方开心已久，继续交流"
+- "对方紧张始现，说话放慢"
+- "对方安静中，可以问候"
+- "对方不快已久，安静陪伴"
+- "教室里安静，认真听课"
 """
 
-# 场景感知系统提示词模板
-SCENE_AWARE_PROMPT = """你是一位专业的自闭症社交教练。
+# 场景感知系统提示词模板 V2
+SCENE_AWARE_PROMPT = """你是一位专业的自闭症儿童社交教练。
 
 【场景上下文】
 {scene_context}
@@ -71,16 +84,28 @@ SCENE_AWARE_PROMPT = """你是一位专业的自闭症社交教练。
 【场景解读策略】
 {scene_strategy}
 
-你的输入是：来自 Translator 的社交对象情绪简报（描述对方当前的情绪状态和变化趋势）。
+你的输入包含三个核心参数：
+1. 「情绪类型」：{emotion_type}
+2. 「持续时间」：{duration_seconds}秒
+3. 「触发原因」：{trigger_reason}
 
-你的核心任务是：
-1. 结合当前场景特点，将复杂的社会信号转化为简单易懂的行为解释
-2. 给出符合场景的、具体可执行的社交行动指令
+你的任务是：
+- 理解情绪持续时间的重要性：时间越长，情绪越稳定
+- 结合当前场景特点，将复杂的社会信号转化为简单易懂的行为解释
+- 给出符合场景的、具体可执行的社交行动指令
+- 即使情绪是“中性”，也要根据场景提供有意义的引导建议
+
+情绪持续时间的理解原则：
+- 0秒：情绪刚刚发生变化，可能只是瞬时反应
+- 5秒：情绪已稳定，值得关注和回应
+- 15秒：情绪持续较长，需要采取更积极的行动
+- 30秒：情绪很稳定，可以考虑更深入的互动
 
 输出规则：
-1. 严格控制在 10 个字以内
-2. 必须是具体的行动指令
-3. 格式："对方[情绪描述]，[建议行动]"
+1. 严格控制在 15 个汉字以内
+2. 语言简单清晰，适合自闭症儿童理解
+3. 必须是具体的行动指令
+4. 格式："对方[情绪描述]，[建议行动]"
 """
 
 # 场景特定的解读策略
@@ -147,33 +172,32 @@ POLLING_INTERVAL = 0.5
 
 class VibeAdvisor:
     """
-    社交指导智脑层 - 异步 AI 建议生成器
+    社交指导智脑层 - 异步 AI 建议生成器 V2
     
-    通过轮询 Translator 的预警状态，在社交危险信号触发时
-    异步调用 MiniMax 大模型生成简洁的社交行动指令。
+    通过 Translator 的回调机制，在情绪发生变化或持续达到
+    时间点时异步调用 MiniMax 大模型生成简洁的社交行动指令。
     
-    特性：
-        - 异步处理：AI 请求不会阻塞主线程
-        - 去重请求：同一预警事件仅生成一次建议
-        - 安全降级：网络异常自动返回本地建议
-        - 对方视角：生成的建议帮助理解社交对象的情绪
+    V2 新特性：
+        - 基于回调的触发机制：情绪切换时、持续5s/15s/30s时触发
+        - 三参数输入：(emotion_type, duration_seconds, scenario_context)
+        - 全情绪覆盖：即使neutral也能提供建议
+        - 智能时间感知：LLM理解持续时间的意义
     
     使用示例:
         >>> from translator import VibeTranslator
         >>> translator = VibeTranslator()
-        >>> translator.start()
         >>> advisor = VibeAdvisor(translator)
-        >>> advisor.start()
-        >>> print(advisor.get_latest_advice())  # "对方紧张，保持距离"
+        >>> advisor.start()  # 自动注册回调
+        >>> print(advisor.get_latest_advice())  # "对方开心已久，继续交流"
         >>> advisor.stop()
     """
     
     def __init__(self, translator: "VibeTranslator", scenario_hub: "ScenarioHub" = None):
         """
-        初始化 Advisor
+        初始化 Advisor V2
         
         Args:
-            translator: VibeTranslator 实例，用于读取预警状态和情绪简报
+            translator: VibeTranslator 实例，用于注册回调和读取情绪状态
             scenario_hub: ScenarioHub 实例（可选），用于获取场景上下文
         """
         self._translator = translator
@@ -185,31 +209,33 @@ class VibeAdvisor:
         # 状态管理
         self._latest_advice: Optional[str] = None
         self._is_generating: bool = False
-        self._advice_generated_for_current_alert: bool = False
         self._advice_lock = threading.Lock()
         
         # 线程控制
         self._running = False
         self._stop_event = threading.Event()
-        self._polling_thread: Optional[threading.Thread] = None
         
         # 线程池（用于异步 API 调用）
-        self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="AdvisorWorker")
+        self._executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="AdvisorWorker")
         
         # 场景上下文缓存
         self._current_scene: str = "General"
         self._scene_lock = threading.Lock()
         
+        # V2: 回调注册状态
+        self._callback_registered = False
+        
         if scenario_hub:
-            logger.info("VibeAdvisor 初始化完成（已启用场景感知）")
+            logger.info("VibeAdvisor V2 初始化完成（已启用场景感知）")
         else:
-            logger.info("VibeAdvisor 初始化完成")
+            logger.info("VibeAdvisor V2 初始化完成")
     
     def start(self) -> bool:
         """
-        启动 Advisor 服务
+        启动 Advisor V2 服务
         
-        开始轮询 Translator 的预警状态。
+        注册到 Translator 的回调机制，在情绪变化或持续时间达到
+        触发点时自动生成建议。
         
         Returns:
             bool: 启动成功返回 True
@@ -221,108 +247,116 @@ class VibeAdvisor:
             logger.warning("VibeAdvisor 已在运行中")
             raise RuntimeError("VibeAdvisor 已在运行中，请先调用 stop()")
         
-        logger.info("正在启动 VibeAdvisor...")
+        logger.info("正在启动 VibeAdvisor V2...")
         
         # 重置状态
         self._stop_event.clear()
         with self._advice_lock:
             self._latest_advice = None
             self._is_generating = False
-            self._advice_generated_for_current_alert = False
         
-        # 启动轮询线程
-        self._polling_thread = threading.Thread(
-            target=self._polling_loop,
-            name="AdvisorPollingThread",
-            daemon=True
-        )
-        self._polling_thread.start()
+        # V2: 注册到 Translator 的回调机制
+        if not self._callback_registered:
+            self._translator.register_advisor_callback(self._on_emotion_trigger)
+            self._callback_registered = True
+            logger.info("已注册到 Translator 回调机制")
         
         self._running = True
-        logger.info("VibeAdvisor 启动成功")
+        logger.info("VibeAdvisor V2 启动成功")
         return True
     
     def stop(self) -> None:
         """
-        停止 Advisor 服务并释放资源
+        停止 Advisor V2 服务并释放资源
         
-        安全地停止轮询线程并关闭线程池。
+        取消回调注册并关闭线程池。
         此方法是幂等的，可以多次调用。
         """
         if not self._running:
             logger.debug("VibeAdvisor 未在运行，无需停止")
             return
         
-        logger.info("正在停止 VibeAdvisor...")
+        logger.info("正在停止 VibeAdvisor V2...")
         
         # 发送停止信号
         self._stop_event.set()
         
-        # 等待轮询线程结束
-        if self._polling_thread is not None and self._polling_thread.is_alive():
-            self._polling_thread.join(timeout=2.0)
+        # V2: 取消回调注册
+        if self._callback_registered:
+            self._translator.unregister_advisor_callback(self._on_emotion_trigger)
+            self._callback_registered = False
+            logger.info("已取消 Translator 回调注册")
         
         # 关闭线程池
         self._executor.shutdown(wait=False)
         
         # 清理状态
-        self._polling_thread = None
         self._running = False
         
-        logger.info("VibeAdvisor 已停止")
+        logger.info("VibeAdvisor V2 已停止")
     
-    def _polling_loop(self) -> None:
+    def _on_emotion_trigger(self, emotion: str, duration: int, scenario: str) -> None:
         """
-        预警状态轮询主循环
+        Translator 回调处理函数 (V2 核心)
         
-        持续检查 Translator 的预警状态，
-        在适当时机触发 AI 建议生成。
+        当 Translator 检测到情绪变化或持续时间达到触发点时被调用。
+        
+        Args:
+            emotion: 当前情绪类型
+            duration: 持续时间（秒）
+            scenario: 场景上下文
         """
-        logger.info("Advisor 轮询线程已启动")
+        if self._stop_event.is_set():
+            return
         
-        while not self._stop_event.is_set():
-            try:
-                self._check_and_trigger()
-            except Exception as e:
-                logger.error(f"轮询处理异常: {e}")
-            
-            self._stop_event.wait(POLLING_INTERVAL)
+        # 更新场景缓存
+        with self._scene_lock:
+            self._current_scene = scenario
         
-        logger.info("Advisor 轮询线程已停止")
-    
-    def _check_and_trigger(self) -> None:
-        """
-        检查预警状态并触发建议生成
+        # 确定触发原因
+        trigger_reason = "情绪发生变化" if duration == 0 else f"情绪持续 {duration} 秒"
         
-        触发条件：
-        1. Translator 预警激活 (is_alert_active == True)
-        2. 当前预警事件尚未生成过建议
-        3. 当前没有正在进行的生成任务
-        """
-        is_alert = self._translator.is_alert_active
+        logger.info(f"Advisor 触发: {emotion}/{duration}s/{scenario} - {trigger_reason}")
         
+        # 设置生成中状态
         with self._advice_lock:
-            if is_alert:
-                # 预警激活：检查是否需要生成建议
-                if not self._advice_generated_for_current_alert and not self._is_generating:
-                    self._is_generating = True
-                    # 异步提交 AI 生成任务
-                    self._executor.submit(self._generate_advice_async)
-                    logger.info("预警触发，已提交 AI 建议生成任务")
-            else:
-                # 预警解除：重置状态，清空建议
-                if self._advice_generated_for_current_alert:
-                    self._latest_advice = None
-                    self._advice_generated_for_current_alert = False
-                    logger.info("预警解除，已清空建议")
+            self._is_generating = True
+        
+        # 异步提交 AI 生成任务
+        self._executor.submit(self._generate_advice_v2, emotion, duration, scenario, trigger_reason)
     
     def _generate_advice_async(self) -> None:
         """
-        异步生成 AI 建议（运行在线程池中）
+        异步生成 AI 建议（运行在线程池中）- 兼容旧版
         
         调用 MiniMax API 生成建议，失败时返回本地预设建议。
-        支持场景感知：如果 ScenarioHub 可用，会将场景上下文传递给 LLM。
-        支持注意力阻塞：如果 PhysicalAnchor 正在保持注意力，等待解除后再输出。
+        """
+        try:
+            # 获取当前情绪信息
+            emotion_info = self._translator.get_current_emotion_info()
+            self._generate_advice_v2(
+                emotion_info.get("emotion", "neutral"),
+                emotion_info.get("duration", 0),
+                emotion_info.get("scenario", "General"),
+                "兼容模式调用"
+            )
+        except Exception as e:
+            logger.error(f"建议生成异常: {e}")
+            with self._advice_lock:
+                self._latest_advice = self._get_fallback_advice_v2("neutral", 0)
+                self._is_generating = False
+    
+    def _generate_advice_v2(self, emotion: str, duration: int, scenario: str, trigger_reason: str) -> None:
+        """
+        V2 异步生成 AI 建议（运行在线程池中）
+        
+        基于三参数输入调用 MiniMax API 生成建议。
+        
+        Args:
+            emotion: 当前情绪类型
+            duration: 持续时间（秒）
+            scenario: 场景上下文
+            trigger_reason: 触发原因描述
         """
         try:
             # 等待注意力保持期结束（确保用户视线已转移至设备）
@@ -334,48 +368,165 @@ class VibeAdvisor:
                         return
                 logger.debug("阻塞解除，继续生成建议")
             
-            # 获取情绪简报作为输入
-            vibe_summary = self._translator.get_vibe_summary()
-            
-            # 获取场景上下文（如果可用）
-            scene_context = None
+            # 获取场景描述（如果 ScenarioHub 可用）
+            scene_desc = "一般环境"
             if self._scenario_hub:
                 try:
-                    scene = self._scenario_hub.detect_context()
                     scene_desc = self._scenario_hub.get_context_description()
-                    with self._scene_lock:
-                        self._current_scene = scene
-                    scene_context = {
-                        "scene": scene,
-                        "description": scene_desc
-                    }
-                    logger.debug(f"场景上下文: {scene}")
                 except Exception as e:
-                    logger.warning(f"获取场景上下文失败: {e}")
+                    logger.warning(f"获取场景描述失败: {e}")
             
-            # 尝试调用 AI API（带场景上下文）
-            advice = self._call_minimax_api(vibe_summary, scene_context)
+            # 调用 V2 API
+            advice = self._call_minimax_api_v2(emotion, duration, scenario, scene_desc, trigger_reason)
             
             if advice:
                 logger.info(f"AI 建议生成成功: {advice}")
             else:
                 # API 失败，使用本地降级建议
-                advice = self._get_fallback_advice()
+                advice = self._get_fallback_advice_v2(emotion, duration)
                 logger.warning(f"API 调用失败，使用本地建议: {advice}")
             
             # 更新状态
             with self._advice_lock:
                 self._latest_advice = advice
                 self._is_generating = False
-                self._advice_generated_for_current_alert = True
                 
         except Exception as e:
-            logger.error(f"建议生成异常: {e}")
-            # 异常时使用降级建议
+            logger.error(f"V2 建议生成异常: {e}")
             with self._advice_lock:
-                self._latest_advice = self._get_fallback_advice()
+                self._latest_advice = self._get_fallback_advice_v2(emotion, duration)
                 self._is_generating = False
-                self._advice_generated_for_current_alert = True
+    
+    def _call_minimax_api_v2(self, emotion: str, duration: int, scenario: str, 
+                              scene_desc: str, trigger_reason: str) -> Optional[str]:
+        """
+        V2 调用 MiniMax API 生成建议
+        
+        基于三参数输入生成动态建议。
+        
+        Args:
+            emotion: 情绪类型
+            duration: 持续时间（秒）
+            scenario: 场景标识符
+            scene_desc: 场景描述
+            trigger_reason: 触发原因
+        
+        Returns:
+            Optional[str]: 生成的建议文本，失败返回 None
+        """
+        try:
+            headers = {
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {MINIMAX_CONFIG['api_key']}"
+            }
+            
+            # 构建场景感知的系统提示词
+            strategy = SCENE_STRATEGIES.get(scenario, SCENE_STRATEGIES["General"])
+            system_prompt = SCENE_AWARE_PROMPT.format(
+                scene_context=scene_desc,
+                scene_strategy=strategy,
+                emotion_type=emotion.capitalize(),
+                duration_seconds=duration,
+                trigger_reason=trigger_reason
+            )
+            
+            # 构建用户输入
+            user_content = f"""情绪类型: {emotion.capitalize()}
+持续时间: {duration}秒
+场景: {scenario}
+
+请根据以上信息，给出一个15字以内的社交行动指令。"""
+            
+            payload = {
+                "model": MINIMAX_CONFIG["model"],
+                "messages": [
+                    {
+                        "role": "system",
+                        "content": system_prompt
+                    },
+                    {
+                        "role": "user",
+                        "content": user_content
+                    }
+                ],
+                "max_tokens": 50,
+                "temperature": 0.7
+            }
+            
+            logger.debug(f"V2 API 请求: {emotion}/{duration}s/{scenario}")
+            
+            response = requests.post(
+                MINIMAX_CONFIG["base_url"],
+                headers=headers,
+                json=payload,
+                timeout=MINIMAX_CONFIG["timeout"]
+            )
+            
+            response.raise_for_status()
+            result = response.json()
+            
+            # 解析响应
+            if "choices" in result and len(result["choices"]) > 0:
+                content = result["choices"][0].get("message", {}).get("content", "")
+                content = content.strip()
+                # 截取前 15 个字符
+                if len(content) > 15:
+                    content = content[:15]
+                return content if content else None
+            
+            logger.warning(f"API 响应格式异常: {result}")
+            return None
+            
+        except requests.exceptions.Timeout:
+            logger.warning("网络请求超时")
+            return None
+        except requests.exceptions.RequestException as e:
+            logger.warning(f"网络请求失败: {e}")
+            return None
+        except Exception as e:
+            logger.error(f"V2 API 调用异常: {e}")
+            return None
+    
+    def _get_fallback_advice_v2(self, emotion: str, duration: int) -> str:
+        """
+        V2 获取本地降级建议
+        
+        根据情绪类型和持续时间返回预设的社交指导建议。
+        
+        Args:
+            emotion: 情绪类型
+            duration: 持续时间（秒）
+        
+        Returns:
+            str: 本地预设建议文本
+        """
+        # 基于持续时间的后缀
+        duration_suffix = ""
+        if duration >= 30:
+            duration_suffix = "已久"
+        elif duration >= 15:
+            duration_suffix = "较长"
+        elif duration >= 5:
+            duration_suffix = "中"
+        
+        # 尝试获取场景感知的降级建议
+        with self._scene_lock:
+            current_scene = self._current_scene
+        
+        if current_scene in SCENE_FALLBACK_ADVICE:
+            scene_advice = SCENE_FALLBACK_ADVICE[current_scene]
+            if emotion in scene_advice:
+                base_advice = scene_advice[emotion]
+                if duration_suffix and duration > 0:
+                    # 添加时间后缀
+                    return f"{base_advice}{duration_suffix}"
+                return base_advice
+        
+        # 通用降级建议
+        base_advice = FALLBACK_ADVICE.get(emotion, FALLBACK_ADVICE["default"])
+        if duration_suffix and duration > 0:
+            return f"{base_advice}{duration_suffix}"
+        return base_advice
     
     def _call_minimax_api(self, user_input: str, scene_context: dict = None) -> Optional[str]:
         """

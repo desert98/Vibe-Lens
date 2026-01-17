@@ -172,8 +172,9 @@ streamlit run app.py
 | 模块 | 文档 | 说明 |
 |------|------|------|
 | Observer | [README_OBSERVER.md](README_OBSERVER.md) | 视觉感知层，DeepFace 情绪分析 |
-| Translator | [README_TRANSLATOR.md](README_TRANSLATOR.md) | 语义翻译层，信号分类与预警 |
+| Translator | [README_TRANSLATOR.md](README_TRANSLATOR.md) | 语义翻译层，信号分类与预警，触发机制 |
 | Advisor | [README_ADVISOR.md](README_ADVISOR.md) | AI 决策层，MiniMax 建议生成 |
+| **Advisor V2** | [README_ADVISOR_V2.md](README_ADVISOR_V2.md) | **V2 模块联动说明书** 🆕 |
 | ScenarioHub | [README_SCENARIO.md](README_SCENARIO.md) | 场景识别，环境感知 |
 | VoiceEngine | [README_VOICE.md](README_VOICE.md) | 语音播报引擎 |
 | PhysicalAnchor | [README_ANCHOR.md](README_ANCHOR.md) | 注意力锚定系统 |

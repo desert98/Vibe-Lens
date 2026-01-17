@@ -623,6 +623,8 @@ class VideoProcessor:
         按照视频原始帧率读取帧，支持暂停和速度调节。
         """
         logger.info("视频播放线程已启动")
+        consecutive_failures = 0  # 连续读取失败计数器
+        max_consecutive_failures = 5  # 最大连续失败次数
         
         while not self._stop_event.is_set():
             # 等待暂停解除
@@ -633,16 +635,35 @@ class VideoProcessor:
             
             loop_start = time.time()
             
+            # 检查 capture 是否有效
+            if self._capture is None or not self._capture.isOpened():
+                logger.warning("视频 capture 已关闭，停止播放")
+                break
+            
             # 读取下一帧
             ret, frame = self._capture.read()
             
             if not ret or frame is None:
-                # 视频播放完毕
-                with self._finished_lock:
-                    self._video_finished = True
-                self._running = False  # 重置运行状态，允许重新播放
-                logger.info("视频播放完毕")
-                break
+                consecutive_failures += 1
+                
+                # 检查是否已到达视频末尾
+                current_pos = self._capture.get(cv2.CAP_PROP_POS_FRAMES)
+                if current_pos >= self._total_frames - 1 or consecutive_failures >= max_consecutive_failures:
+                    # 视频播放完毕 - 立即停止所有线程
+                    logger.info(f"视频播放完毕 (帧位置: {current_pos}/{self._total_frames})")
+                    with self._finished_lock:
+                        self._video_finished = True
+                    self._stop_event.set()  # 通知分析线程停止
+                    self._running = False
+                    break
+                else:
+                    # 临时读取失败，等待重试
+                    logger.warning(f"读取帧失败 ({consecutive_failures}/{max_consecutive_failures})")
+                    time.sleep(0.03)  # 等待 30ms 后重试
+                    continue
+            
+            # 读取成功，重置失败计数器
+            consecutive_failures = 0
             
             # 更新当前帧（线程安全）- 保持 BGR 格式以兼容 Observer
             with self._frame_lock:
@@ -681,6 +702,12 @@ class VideoProcessor:
         analysis_count = 0
         
         while not self._stop_event.is_set():
+            # 检查视频是否已完成（优先检查）
+            with self._finished_lock:
+                if self._video_finished:
+                    logger.info("视频已完成，分析线程退出")
+                    break
+            
             loop_start = time.time()
             
             # 获取当前帧进行分析
@@ -698,15 +725,11 @@ class VideoProcessor:
                 if analysis_count % 10 == 0:
                     logger.info(f"已分析 {analysis_count} 帧，当前情绪: {self.get_current_state()}")
             
-            # 检查视频是否完成
-            with self._finished_lock:
-                if self._video_finished:
-                    break
-            
-            # 控制分析频率
+            # 控制分析频率（使用可中断的等待）
             elapsed = time.time() - loop_start
             sleep_time = analysis_interval - elapsed
             if sleep_time > 0:
+                # 使用 stop_event.wait 以便能快速响应停止信号
                 self._stop_event.wait(sleep_time)
         
         logger.info(f"情绪分析线程已停止，共分析 {analysis_count} 帧")
