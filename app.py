@@ -968,6 +968,14 @@ def main():
                         if st.button("🔄 重播", key="replay_btn", use_container_width=True):
                             video_processor.replay()
                     
+                    # 显示分析功能状态
+                    if video_processor.is_running:
+                        if video_processor.is_analysis_enabled:
+                            st.success("✅ 情绪分析已启用")
+                        else:
+                            st.warning("⚠️ 情绪分析不可用 - DeepFace 加载失败")
+                            st.caption("视频可正常播放，但无法进行情绪识别")
+                    
                     # 进度条占位符（在主循环中更新）
                     video_progress_placeholder = st.empty()
                     st.session_state.video_progress_placeholder = video_progress_placeholder

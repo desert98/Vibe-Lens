@@ -407,6 +407,7 @@ class VideoProcessor:
         启动视频处理器
         
         开始视频播放和情绪分析线程。
+        视频播放不依赖 DeepFace，即使分析模块加载失败也能正常播放。
         
         Returns:
             bool: 启动成功返回 True，失败返回 False
@@ -424,10 +425,10 @@ class VideoProcessor:
         
         logger.info("正在启动 VideoProcessor...")
         
-        # 加载 DeepFace
-        if not self._load_deepface():
-            logger.error("无法加载 DeepFace 模块，启动失败")
-            return False
+        # 尝试加载 DeepFace（失败不影响播放）
+        deepface_ok = self._load_deepface()
+        if not deepface_ok:
+            logger.warning("⚠️ DeepFace 加载失败，情绪分析功能不可用，但视频播放正常")
         
         # 重置状态
         self._stop_event.clear()
@@ -449,25 +450,29 @@ class VideoProcessor:
         self._current_frame_index = 0
         self._capture.set(cv2.CAP_PROP_POS_FRAMES, 0)
         
-        # 启动播放线程
+        # 启动播放线程（始终启动）
         self._playback_thread = threading.Thread(
             target=self._playback_loop,
             name="VideoPlaybackThread",
             daemon=True
         )
-        
-        # 启动分析线程
-        self._analysis_thread = threading.Thread(
-            target=self._analysis_loop,
-            name="VideoAnalysisThread",
-            daemon=True
-        )
-        
         self._playback_thread.start()
-        self._analysis_thread.start()
+        
+        # 启动分析线程（仅当 DeepFace 可用时）
+        if deepface_ok:
+            self._analysis_thread = threading.Thread(
+                target=self._analysis_loop,
+                name="VideoAnalysisThread",
+                daemon=True
+            )
+            self._analysis_thread.start()
+            logger.info("情绪分析线程已启动")
+        else:
+            self._analysis_thread = None
+            logger.warning("情绪分析线程未启动（DeepFace 不可用）")
         
         self._running = True
-        logger.info("VideoProcessor 启动成功")
+        logger.info(f"VideoProcessor 启动成功 - 分析功能: {'\u2705 已启用' if deepface_ok else '\u274c 未启用'}")
         return True
     
     def stop(self) -> None:
@@ -978,6 +983,11 @@ class VideoProcessor:
     def is_running(self) -> bool:
         """检查处理器是否正在运行"""
         return self._running
+    
+    @property
+    def is_analysis_enabled(self) -> bool:
+        """检查情绪分析功能是否可用"""
+        return self._deepface_loaded and self._analysis_thread is not None
     
     # ========================================================================
     # 上下文管理器
