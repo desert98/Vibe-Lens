@@ -535,6 +535,7 @@ class VideoProcessor:
                 # 视频播放完毕
                 with self._finished_lock:
                     self._video_finished = True
+                self._running = False  # 重置运行状态，允许重新播放
                 logger.info("视频播放完毕")
                 break
             
