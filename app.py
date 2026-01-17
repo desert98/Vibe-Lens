@@ -670,11 +670,23 @@ def create_video_processor(uploaded_file) -> Optional[VideoProcessor]:
             logger.warning(f"停止旧处理器失败: {e}")
     
     try:
+        # 云端环境使用更快的分析频率和较慢的播放速度
+        import os
+        is_cloud = os.environ.get('MODELSCOPE_ENVIRONMENT') or os.environ.get('SPACE_ID')
+        
+        # 云端: 分析间隔 300ms, 播放速度 0.7x
+        # 本地: 分析间隔 500ms, 播放速度 1.0x
+        analysis_interval = 300 if is_cloud else 500
+        playback_speed = 0.7 if is_cloud else 1.0
+        
         processor = VideoProcessor(
-            analysis_interval_ms=500,
-            confidence_threshold=0.6,
-            playback_speed=1.0
+            analysis_interval_ms=analysis_interval,
+            confidence_threshold=0.5,  # 降低置信度阈值，更容易检测
+            playback_speed=playback_speed
         )
+        
+        if is_cloud:
+            logger.info(f"云端模式: 分析间隔={analysis_interval}ms, 播放速度={playback_speed}x")
         
         logger.info(f"正在加载视频: {uploaded_file.name}, 大小: {uploaded_file.size / 1024 / 1024:.2f} MB")
         
@@ -1410,10 +1422,34 @@ def main():
         # ----- 4. 更新侧边栏 - 系统状态 -----
         status_class = "status-alert" if is_alert else "status-active"
         status_text = "⚠️ 需要关注" if is_alert else "✓ 正常运行"
+        
+        # 视频模式显示更详细的分析状态
+        extra_status = ""
+        if is_video_mode:
+            video_processor = get_video_processor()
+            if video_processor and video_processor.is_running:
+                target_state = video_processor.get_social_target_state()
+                trajectory = video_processor.get_emotion_trajectory()
+                faces_count = target_state.faces_count
+                confidence = target_state.confidence
+                analyzed_frames = len(trajectory)
+                
+                # 显示分析详情
+                analysis_enabled = "✅" if video_processor.is_analysis_enabled else "❌"
+                face_icon = "👤" if faces_count > 0 else "❓"
+                
+                extra_status = f"""
+                <div style="font-size: 0.8rem; margin-top: 8px; opacity: 0.9;">
+                    <div>{analysis_enabled} 分析: {analyzed_frames} 帧</div>
+                    <div>{face_icon} 人脸: {faces_count} | 置信度: {confidence:.0%}</div>
+                </div>
+                """
+        
         status_placeholder.markdown(f"""
         <div class="info-card">
             <span class="status-indicator {status_class}"></span>
             <span style="font-size: 1.1rem;">{status_text}</span>
+            {extra_status}
         </div>
         """, unsafe_allow_html=True)
         
