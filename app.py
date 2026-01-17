@@ -451,6 +451,35 @@ def is_translator_running() -> bool:
     return st.session_state.get('translator_started', False)
 
 
+def stop_translator() -> None:
+    """
+    停止 Translator 和相关模块
+    
+    在切换到视频模式时调用，释放摄像头资源。
+    """
+    # 停止 Translator
+    if 'translator' in st.session_state and st.session_state.translator:
+        try:
+            st.session_state.translator.stop()
+        except Exception:
+            pass
+        st.session_state.translator_started = False
+    
+    # 停止 ScenarioHub
+    if 'scenario_hub' in st.session_state and st.session_state.scenario_hub:
+        try:
+            st.session_state.scenario_hub.stop()
+        except Exception:
+            pass
+    
+    # 停止 Anchor Engine
+    if 'anchor_engine' in st.session_state and st.session_state.anchor_engine:
+        try:
+            st.session_state.anchor_engine.stop()
+        except Exception:
+            pass
+
+
 def get_scenario_hub(translator: VibeTranslator) -> ScenarioHub:
     """
     获取单例 ScenarioHub 实例
@@ -850,6 +879,10 @@ def main():
         st.session_state.input_mode = input_mode
         
         is_video_mode = (input_mode == "上传视频分析")
+        
+        # 切换到视频模式时，停止实时模式的摄像头捕获
+        if is_video_mode and is_translator_running():
+            stop_translator()
         
         # 视频模式下的文件上传
         uploaded_file = None
