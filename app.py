@@ -457,13 +457,29 @@ def stop_translator() -> None:
     
     在切换到视频模式时调用，释放摄像头资源。
     """
+    import logging
+    logger = logging.getLogger(__name__)
+    
     # 停止 Translator
     if 'translator' in st.session_state and st.session_state.translator:
         try:
-            st.session_state.translator.stop()
-        except Exception:
-            pass
-        st.session_state.translator_started = False
+            translator = st.session_state.translator
+            # 先停止内部的 observer
+            if hasattr(translator, '_observer') and translator._observer:
+                try:
+                    translator._observer.stop()
+                    logger.info("已停止 Observer")
+                except Exception as e:
+                    logger.warning(f"停止 Observer 失败: {e}")
+            # 再停止 translator 本身
+            translator.stop()
+            logger.info("已停止 Translator")
+        except Exception as e:
+            logger.warning(f"停止 Translator 失败: {e}")
+        finally:
+            st.session_state.translator_started = False
+            # 清除引用
+            st.session_state.translator = None
     
     # 停止 ScenarioHub
     if 'scenario_hub' in st.session_state and st.session_state.scenario_hub:
@@ -471,6 +487,7 @@ def stop_translator() -> None:
             st.session_state.scenario_hub.stop()
         except Exception:
             pass
+        st.session_state.scenario_hub = None
     
     # 停止 Anchor Engine
     if 'anchor_engine' in st.session_state and st.session_state.anchor_engine:
@@ -478,6 +495,23 @@ def stop_translator() -> None:
             st.session_state.anchor_engine.stop()
         except Exception:
             pass
+        st.session_state.anchor_engine = None
+    
+    # 停止 Advisor
+    if 'advisor' in st.session_state and st.session_state.advisor:
+        try:
+            st.session_state.advisor.stop()
+        except Exception:
+            pass
+        st.session_state.advisor = None
+    
+    # 停止 Voice Broadcaster
+    if 'voice_broadcaster' in st.session_state and st.session_state.voice_broadcaster:
+        try:
+            st.session_state.voice_broadcaster.stop()
+        except Exception:
+            pass
+        st.session_state.voice_broadcaster = None
 
 
 def get_scenario_hub(translator: VibeTranslator) -> ScenarioHub:
@@ -902,8 +936,10 @@ def main():
         is_video_mode = (input_mode == "上传视频分析")
         
         # 切换到视频模式时，停止实时模式的摄像头捕获
-        if is_video_mode and is_translator_running():
-            stop_translator()
+        # 检查 session_state 中是否存在 translator（无论是否标记为运行中）
+        if is_video_mode:
+            if 'translator' in st.session_state and st.session_state.translator:
+                stop_translator()
         
         # 视频模式下的文件上传
         uploaded_file = None
