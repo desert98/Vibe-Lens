@@ -472,7 +472,8 @@ class VideoProcessor:
             logger.warning("情绪分析线程未启动（DeepFace 不可用）")
         
         self._running = True
-        logger.info(f"VideoProcessor 启动成功 - 分析功能: {'\u2705 已启用' if deepface_ok else '\u274c 未启用'}")
+        analysis_status = "✅ 已启用" if deepface_ok else "❌ 未启用"
+        logger.info(f"VideoProcessor 启动成功 - 分析功能: {analysis_status}")
         return True
     
     def stop(self) -> None:
