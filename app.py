@@ -936,10 +936,32 @@ def main():
                         if st.button("🔄 重播", key="replay_btn", use_container_width=True):
                             video_processor.replay()
                     
-                    # 播放进度
+                    # 进度条 - 可拖动跳转
                     progress = video_processor.get_progress()
-                    progress_text = "播放完成" if video_processor.is_finished() else f"{progress['percent']:.1f}%"
-                    st.progress(progress['percent'] / 100, text=progress_text)
+                    duration_sec = video_info['duration_seconds']
+                    current_sec = progress['current_ms'] / 1000
+                    
+                    # 显示时间
+                    time_display = f"{int(current_sec//60)}:{int(current_sec%60):02d} / {int(duration_sec//60)}:{int(duration_sec%60):02d}"
+                    
+                    if video_processor.is_finished():
+                        st.success(f"✅ 播放完成 | {time_display}")
+                    else:
+                        # 可拖动的进度条
+                        new_pos = st.slider(
+                            "播放进度",
+                            min_value=0.0,
+                            max_value=duration_sec,
+                            value=current_sec,
+                            step=0.5,
+                            format="%0.1fs",
+                            key="video_seek_slider",
+                            label_visibility="collapsed"
+                        )
+                        # 检测用户拖动（差距超过 1 秒表示用户主动拖动）
+                        if abs(new_pos - current_sec) > 1.0:
+                            video_processor.seek(new_pos * 1000)
+                        st.caption(time_display)
         
         st.markdown("---")
     
